@@ -28,10 +28,12 @@ protocol can be tested on a machine without a radio.
 Platform support
 ----------------
 
-Linux implements ``AF_BLUETOOTH``/``BTPROTO_RFCOMM`` fully.  Windows exports the
-constants but binding to a local adapter raises ``OSError: bad bluetooth
-address`` (verified with CPython 3.13), so on Windows the module reports the
-link as unavailable instead of pretending it works.
+Linux implements ``AF_BLUETOOTH``/``BTPROTO_RFCOMM`` fully and needs a real
+``hci*`` device.  Windows exposes the same constants through ``AF_BTH``; with
+the radio switched on, channels 4..15 can be bound and paired peers can be
+reached, while the low channels are usually reserved by the profile drivers.
+Channel 3 is therefore only a preference: :func:`pick_channel` walks upwards
+until the stack accepts one and the server reports the channel it settled on.
 """
 
 import glob
@@ -52,6 +54,8 @@ BT_CHANNEL = 3
 BT_SERVICE_NAME = 'bitmessage'
 #: frames larger than this are rejected
 MAX_FRAME = 2 ** 18
+#: highest RFCOMM channel probed when the preferred one is busy
+BT_CHANNEL_MAX = 15
 #: length prefix
 HEADER = struct.Struct('>I')
 
@@ -60,11 +64,61 @@ class FrameError(Exception):
     """Raised when a frame is malformed or too large"""
 
 
+def _probe_channel(channel):
+    """True when the local adapter accepts a listening RFCOMM socket"""
+    sock = None
+    try:
+        sock = socket.socket(
+            socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+        sock.bind((socket.BDADDR_ANY, channel))
+        sock.listen(1)
+        return True
+    except OSError:
+        return False
+    finally:
+        if sock is not None:
+            sock.close()
+
+
+def pick_channel(preferred=BT_CHANNEL):
+    """First RFCOMM channel that can be bound, or None
+
+    Channel 3 is only a preference: desktop adapters usually keep a few low
+    channels for their own profiles, so the server walks upwards until the
+    stack accepts one.
+    """
+    order = [preferred] + [
+        ch for ch in range(BT_CHANNEL, BT_CHANNEL_MAX + 1) if ch != preferred]
+    for channel in order:
+        if _probe_channel(channel):
+            return channel
+    return None
+
+
+def local_address():
+    """Local adapter address as ``AA:BB:CC:DD:EE:FF``, empty when unavailable"""
+    for channel in range(BT_CHANNEL, BT_CHANNEL_MAX + 1):
+        sock = None
+        try:
+            sock = socket.socket(
+                socket.AF_BLUETOOTH, socket.SOCK_STREAM,
+                socket.BTPROTO_RFCOMM)
+            sock.bind((socket.BDADDR_ANY, channel))
+            sock.listen(1)
+            return sock.getsockname()[0]
+        except OSError:
+            continue
+        finally:
+            if sock is not None:
+                sock.close()
+    return ''
+
+
 def capabilities():
     """Describe what the Bluetooth link can do on this machine
 
-    :return: dict with ``platform``, ``rfcomm`` (constants present) and
-        ``usable`` (a local adapter can be bound)
+    :return: dict with ``platform``, ``rfcomm``, ``usable``, ``channel``,
+        ``address`` and a human readable ``reason``
     :rtype: dict
     """
     info = {
@@ -72,15 +126,12 @@ def capabilities():
         'rfcomm': hasattr(socket, 'AF_BLUETOOTH') and
         hasattr(socket, 'BTPROTO_RFCOMM'),
         'usable': False,
+        'channel': None,
+        'address': '',
         'reason': '',
     }
     if not info['rfcomm']:
         info['reason'] = 'AF_BLUETOOTH is not available in this Python build'
-        return info
-    if sys.platform.startswith('win'):
-        info['reason'] = (
-            'Windows exposes AF_BLUETOOTH but RFCOMM bind fails with'
-            ' "bad bluetooth address"; use the Linux build for radio tests')
         return info
     if sys.platform.startswith('linux'):
         # RFCOMM can be bound on BDADDR_ANY even when no radio exists, so a
@@ -91,18 +142,17 @@ def capabilities():
                 ' no hci* device); virtual machines need a USB adapter'
                 ' passed through')
             return info
-    try:
-        sock = socket.socket(
-            socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
-        try:
-            sock.bind((socket.BDADDR_ANY, BT_CHANNEL))
-        finally:
-            sock.close()
-    except Exception as err:  # noqa: BLE001 - any adapter error means unusable
-        info['reason'] = 'adapter bind failed: %s' % err
+    channel = pick_channel()
+    if channel is None:
+        info['reason'] = (
+            'no RFCOMM channel between %d and %d could be bound; check that'
+            ' Bluetooth is switched on' % (BT_CHANNEL, BT_CHANNEL_MAX))
         return info
     info['usable'] = True
-    info['reason'] = 'RFCOMM channel %d available' % BT_CHANNEL
+    info['channel'] = channel
+    info['address'] = local_address()
+    info['reason'] = 'RFCOMM channel %d available%s' % (
+        channel, ' on ' + info['address'] if info['address'] else '')
     return info
 
 
@@ -187,6 +237,7 @@ class BluetoothServer(object):
 
     def __init__(self, channel=BT_CHANNEL, deliver_func=deliver):
         self.channel = channel
+        self.address = ''
         self.deliver = deliver_func
         self.sock = None
         self.thread = None
@@ -198,6 +249,9 @@ class BluetoothServer(object):
         info = capabilities()
         if not info['usable']:
             return False, info['reason']
+        if info['channel']:
+            self.channel = info['channel']
+        self.address = info['address']
         try:
             self.sock = socket.socket(
                 socket.AF_BLUETOOTH, socket.SOCK_STREAM,
@@ -213,7 +267,8 @@ class BluetoothServer(object):
             target=self._serve, name='BluetoothServer')
         self.thread.daemon = True
         self.thread.start()
-        return True, 'listening on RFCOMM channel %d' % self.channel
+        return True, 'listening on %s channel %d' % (
+            self.address or 'adapter', self.channel)
 
     def _serve(self):
         while self.running:
