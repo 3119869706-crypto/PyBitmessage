@@ -1,5 +1,4 @@
 #!/bin/bash
-exit 0  # migrated to .gitea/workflows/android.yml
 export LC_ALL=en_US.UTF-8
 export LANG=en_US.UTF-8
 
@@ -12,7 +11,7 @@ echo "org.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=512m -XX:+HeapDumpOnOutOfMe
 rm -rf src/pybitmessage
 mkdir -p src/pybitmessage
 cp src/*.py src/pybitmessage
-cp -r src/bitmessagekivy src/backend src/mockbm src/images src/pybitmessage
+cp -r src/bitmessagekivy src/backend src/mockbm src/pybitmessage
 
 pushd packages/android
 

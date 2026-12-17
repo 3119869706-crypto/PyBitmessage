@@ -22,7 +22,10 @@ from .test_process import TestProcessProto
 
 class TestAPIProto(TestProcessProto):
     """Test case logic for testing API"""
-    _process_cmd = ['pybitmessage', '-t']
+    if six.PY3:
+        _process_cmd = ['./py3bitmessage', '-t']
+    else:  # assume six.PY2
+        _process_cmd = ['./pybitmessage', '-t']
 
     @classmethod
     def setUpClass(cls):
@@ -57,7 +60,10 @@ class TestAPIShutdown(TestAPIProto):
 
 class TestAPI(TestAPIProto):
     """Main API test case"""
-    _seed = base64.encodestring(sample_seed)
+    if six.PY3:
+        _seed = base64.encodebytes(sample_seed)
+    else:  # assume six.PY2
+        _seed = base64.encodestring(sample_seed)
 
     def _add_random_address(self, label):
         addr = self.api.createRandomAddress(base64.encodestring(label))
@@ -242,7 +248,7 @@ class TestAPI(TestAPIProto):
         msg_subject = base64.encodestring('test_subject')
         result = self.api.sendMessage(
             sample_deterministic_addr4, addr, msg_subject, msg)
-        self.assertNotRegexpMatches(result, r'^API Error')
+        six.assertNotRegex(self, result, r'^API Error')
         self.api.deleteAddress(addr)
         # Remove known address
         self.api.deleteAddressBookEntry(sample_deterministic_addr4)
@@ -300,54 +306,6 @@ class TestAPI(TestAPIProto):
             'Deleted subscription if it existed.')
         self.assertEqual(
             json.loads(self.api.listSubscriptions())['subscriptions'], [])
-
-    def test_blackwhitelist(self):
-        """Test API commands for managing the black/white list"""
-        # Initially it's black
-        self.assertEqual(self.api.getBlackWhitelistKind(), 'black')
-        # Initially they are empty
-        self.assertEqual(
-            json.loads(self.api.listBlacklistEntries()).get('addresses'), [])
-        self.assertEqual(
-            json.loads(self.api.listWhitelistEntries()).get('addresses'), [])
-
-        # For the Blacklist:
-        # Add known address
-        self.api.addBlacklistEntry(
-            sample_deterministic_addr4,
-            base64.encodestring('tiger_4')
-        )
-        # Check list entry
-        entry = json.loads(self.api.listBlacklistEntries()).get('addresses')[0]
-        self.assertEqual(entry['address'], sample_deterministic_addr4)
-        self.assertEqual(base64.decodestring(entry['label']), 'tiger_4')
-        # Remove known address
-        self.api.deleteBlacklistEntry(sample_deterministic_addr4)
-        self.assertEqual(
-            json.loads(self.api.listBlacklistEntries()).get('addresses'), [])
-
-        # Only two kinds - black and white
-        six.assertRegex(
-            self, self.api.setBlackWhitelistKind('yellow'),
-            r'^API Error 0028:')
-        # Change kind
-        self.api.setBlackWhitelistKind('white')
-        self.assertEqual(self.api.getBlackWhitelistKind(), 'white')
-
-        # For the Whitelist:
-        # Add known address
-        self.api.addWhitelistEntry(
-            sample_deterministic_addr4,
-            base64.encodestring('tiger_4')
-        )
-        # Check list entry
-        entry = json.loads(self.api.listWhitelistEntries()).get('addresses')[0]
-        self.assertEqual(entry['address'], sample_deterministic_addr4)
-        self.assertEqual(base64.decodestring(entry['label']), 'tiger_4')
-        # Remove known address
-        self.api.deleteWhitelistEntry(sample_deterministic_addr4)
-        self.assertEqual(
-            json.loads(self.api.listWhitelistEntries()).get('addresses'), [])
 
     def test_send(self):
         """Test message sending"""

@@ -16,7 +16,7 @@ def create_inventory_instance(backend="sqlite"):
         "{}Inventory".format(backend.title()))()
 
 
-class Inventory(object):
+class Inventory:
     """
     Inventory class which uses storage backends
     to manage the inventory.
@@ -26,10 +26,8 @@ class Inventory(object):
         self._realInventory = create_inventory_instance(self._moduleName)
         self.numberOfInventoryLookupsPerformed = 0
 
+    # cheap inheritance copied from asyncore
     def __getattr__(self, attr):
-        """cheap inheritance copied from asyncore"""
-        if attr == "__contains__":
-            self.numberOfInventoryLookupsPerformed += 1
         try:
             realRet = getattr(self._realInventory, attr)
         except AttributeError:
@@ -41,15 +39,11 @@ class Inventory(object):
             return realRet
 
     def __contains__(self, key):
-        """
-        Look up inventory item by hash.
-        This method is needed due to how new-style classes work.
-        """
         self.numberOfInventoryLookupsPerformed += 1
         return key in self._realInventory
 
+    # hint for pylint: this is dictionary like object
     def __getitem__(self, key):
-        """hint for pylint, this is dictionary like object"""
         return self._realInventory[key]
 
     def __setitem__(self, key, value):

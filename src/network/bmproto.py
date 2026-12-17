@@ -9,12 +9,14 @@ import re
 import socket
 import struct
 import time
+import six
 
 # magic imports!
 import addresses
+from network import knownnodes
 import protocol
 import state
-from . import knownnodes
+import network.connectionpool  # use long name to address recursive import
 from bmconfigparser import config
 from queues import objectProcessorQueue
 from randomtrackingdict import RandomTrackingDict
@@ -25,6 +27,7 @@ from network.bmobject import (
     BMObjectUnwantedStreamError
 )
 from network.proxy import ProxyError
+
 from network import dandelion_ins, invQueue, portCheckerQueue
 from .node import Node, Peer
 from .objectracker import ObjectTracker, missingObjects
@@ -32,6 +35,18 @@ from .objectracker import ObjectTracker, missingObjects
 
 logger = logging.getLogger('default')
 
+
+def _hoststr(v):
+    if six.PY3:
+        return v
+    else:  # assume six.PY2
+        return str(v)
+
+def _restr(v):
+    if six.PY3:
+        return v.decode("utf-8", "replace")
+    else:  # assume six.PY2
+        return v
 
 class BMProtoError(ProxyError):
     """A Bitmessage Protocol Base Error"""
@@ -64,28 +79,6 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
         self.network_group = None
         # userAgent initialization
         self.userAgent = ''
-        # track port check requests, only allow one per connection
-        # completely disable port checks for now
-        self.portCheckRequested = True
-        self.payloadLength = 0
-        self.payloadOffset = 0
-        self.invalid = False
-        self.timeOffset = 0
-        self.verackSent = False
-        self.verackReceived = False
-        self.payload = None
-        self.isSSL = False
-        self.remoteProtocolVersion = 0
-        self.nonce = 0
-        self.peerNode = None
-        self.streams = None
-        self.timestamp = 0
-        self.object = None
-        self.services = None
-        self.sockNode = None
-        self.magic = None
-        self.checksum = None
-        self.command = None
 
     def bm_proto_reset(self):
         """Reset the bitmessage object parser"""
@@ -103,8 +96,8 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
         """Process incoming header"""
         self.magic, self.command, self.payloadLength, self.checksum = \
             protocol.Header.unpack(self.read_buf[:protocol.Header.size])
-        self.command = self.command.rstrip(b'\x00').decode('ascii', 'replace')
-        if self.magic != protocol.get_magic():
+        self.command = self.command.rstrip(b'\x00')
+        if self.magic != protocol.magic:
             # skip 1 byte in order to sync
             self.set_state("bm_header", length=1)
             self.bm_proto_reset()
@@ -128,7 +121,7 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
             self.invalid = True
         retval = True
         if not self.fullyEstablished and self.command not in (
-                "error", "version", "verack"):
+                b"error", b"version", b"verack"):
             logger.error(
                 'Received command %s before connection was fully'
                 ' established, ignoring', self.command)
@@ -136,7 +129,7 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
         if not self.invalid:
             try:
                 retval = getattr(
-                    self, "bm_command_" + str(self.command).lower())()
+                    self, "bm_command_" + self.command.decode("utf-8", "replace").lower())()
             except AttributeError:
                 # unimplemented command
                 logger.debug('unimplemented command %s', self.command)
@@ -190,16 +183,16 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
         # protocol.checkIPAddress()
         services, host, port = self.decode_payload_content("Q16sH")
         if host[0:12] == b'\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xFF\xFF':
-            host = socket.inet_ntop(socket.AF_INET, bytes(host[12:16]))
+            host = socket.inet_ntop(socket.AF_INET, _hoststr(host[12:16]))
         elif host[0:6] == b'\xfd\x87\xd8\x7e\xeb\x43':
             # Onion, based on BMD/bitcoind
-            host = base64.b32encode(bytes(host[6:])).decode('ascii').lower() + ".onion"
+            host = base64.b32encode(host[6:]).lower() + b".onion"
         else:
-            host = socket.inet_ntop(socket.AF_INET6, bytes(host))
-        if host == "":
+            host = socket.inet_ntop(socket.AF_INET6, _hoststr(host))
+        if host == b"":
             # This can happen on Windows systems which are not 64-bit
             # compatible so let us drop the IPv6 address.
-            host = socket.inet_ntop(socket.AF_INET, bytes(host[12:16]))
+            host = socket.inet_ntop(socket.AF_INET, _hoststr(host[12:16]))
 
         return Node(services, host, port)
 
@@ -333,8 +326,6 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
 
     def bm_command_error(self):
         """Decode an error message and log it"""
-        if config.safeGetBoolean('bootstrap', 'commands'):
-            return
         err_values = self.decode_payload_content("vvlsls")
         fatalStatus = err_values[0]
         # banTime = err_values[1]
@@ -351,15 +342,13 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
         If we have them and some other conditions are fulfilled,
         append them to the write queue.
         """
-        if config.safeGetBoolean('bootstrap', 'commands'):
-            return
         items = self.decode_payload_content("l32s")
         # skip?
         now = time.time()
         if now < self.skipUntil:
             return True
         for i in items:
-            self.pendingUpload[str(i)] = now
+            self.pendingUpload[i] = now
         return True
 
     def _command_inv(self, extend_dandelion_stem=False):
@@ -378,7 +367,7 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
         if extend_dandelion_stem and not dandelion_ins.enabled:
             return True
 
-        for i in map(str, items):
+        for i in items:
             if i in state.Inventory and not dandelion_ins.hasHash(i):
                 continue
             if extend_dandelion_stem and not dandelion_ins.hasHash(i):
@@ -389,20 +378,14 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
 
     def bm_command_inv(self):
         """Non-dandelion announce"""
-        if config.safeGetBoolean('bootstrap', 'commands'):
-            return
         return self._command_inv(False)
 
     def bm_command_dinv(self):
         """Dandelion stem announce"""
-        if config.safeGetBoolean('bootstrap', 'commands'):
-            return
         return self._command_inv(True)
 
     def bm_command_object(self):
         """Incoming object, process it"""
-        if config.safeGetBoolean('bootstrap', 'commands'):
-            return
         objectOffset = self.payloadOffset
         nonce, expiresTime, objectType, version, streamNumber = \
             self.decode_payload_content("QQIvv")
@@ -423,30 +406,34 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
             self.object.checkAlreadyHave()
         except (BMObjectExpiredError, BMObjectAlreadyHaveError,
                 BMObjectInsufficientPOWError):
-            self.stopDownloadingObject(self.object.inventoryHash)
+            BMProto.stopDownloadingObject(self.object.inventoryHash)
             raise
         try:
-            self.object.checkStream(self.pool.streams)
+            self.object.checkStream()
         except BMObjectUnwantedStreamError:
             acceptmismatch = config.getboolean(
                 "inventory", "acceptmismatch")
-            self.stopDownloadingObject(
+            BMProto.stopDownloadingObject(
                 self.object.inventoryHash, acceptmismatch)
             if not acceptmismatch:
                 raise
         except BMObjectInvalidError:
-            self.stopDownloadingObject(self.object.inventoryHash)
+            BMProto.stopDownloadingObject(self.object.inventoryHash)
             raise
 
         try:
             self.object.checkObjectByType()
+            if six.PY2:
+                data_buffer = buffer(self.object.data)
+            else:  # assume six.PY3
+                data_buffer = memoryview(self.object.data)
             objectProcessorQueue.put((
-                self.object.objectType, bytes(self.object.data)))
+                self.object.objectType, data_buffer))  # noqa: F821
         except BMObjectInvalidError:
-            self.stopDownloadingObject(self.object.inventoryHash, True)
+            BMProto.stopDownloadingObject(self.object.inventoryHash, True)
         else:
             try:
-                del missingObjects[self.object.inventoryHash]
+                del missingObjects[bytes(self.object.inventoryHash)]
             except KeyError:
                 pass
 
@@ -455,10 +442,16 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
             dandelion_ins.removeHash(
                 self.object.inventoryHash, "cycle detection")
 
+        if six.PY2:
+            object_buffer = buffer(self.payload[objectOffset:])
+            tag_buffer = buffer(self.object.tag)
+        else:  # assume six.PY3
+            object_buffer = memoryview(self.payload[objectOffset:])
+            tag_buffer = memoryview(self.object.tag)
         state.Inventory[self.object.inventoryHash] = (
             self.object.objectType, self.object.streamNumber,
-            bytes(self.payload[objectOffset:]), self.object.expiresTime,
-            bytes(self.object.tag)
+            object_buffer, self.object.expiresTime,  # noqa: F821
+            tag_buffer  # noqa: F821
         )
         self.handleReceivedObject(
             self.object.streamNumber, self.object.inventoryHash)
@@ -472,14 +465,12 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
 
     def bm_command_addr(self):
         """Incoming addresses, process them"""
-        is_bootstrap = config.safeGetBoolean('bootstrap', 'commands')
         # not using services
         for seenTime, stream, _, ip, port in self._decode_addr():
-            ip = bytes(ip)
             if (
-                stream not in self.pool.streams
+                stream not in network.connectionpool.pool.streams
                 # FIXME: should check against complete list
-                or ip.startswith(b'bootstrap')
+                or ip.decode("utf-8", "replace").startswith('bootstrap')
             ):
                 continue
             decodedIP = protocol.checkIPAddress(ip)
@@ -491,14 +482,8 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
                 peer = Peer(decodedIP, port)
 
                 with knownnodes.knownNodesLock:
-                    if is_bootstrap:
-                        # Insert as unverified: just over 6h old so it
-                        # won't be advertised until we connect to it
-                        knownnodes.addKnownNode(
-                            stream, peer,
-                            time.time() - knownnodes.BOOTSTRAP_INSERT_AGE)
-                    else:
-                        knownnodes.addKnownNode(stream, peer, seenTime)
+                    # isnew =
+                    knownnodes.addKnownNode(stream, peer, seenTime)
 
                 # since we don't track peers outside of knownnodes,
                 # only spread if in knownnodes to prevent flood
@@ -510,20 +495,12 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
 
     def bm_command_portcheck(self):
         """Incoming port check request, queue it."""
-        if config.safeGetBoolean('bootstrap', 'commands'):
-            return
-        if self.isOutbound or self.portCheckRequested:
-            return True
-        self.portCheckRequested = True
-        portCheckerQueue.put(Peer(self.destination.host,
-                                  self.peerNode.port))
+        portCheckerQueue.put(Peer(self.destination, self.peerNode.port))
         return True
 
     def bm_command_ping(self):
         """Incoming ping, respond to it."""
-        if config.safeGetBoolean('bootstrap', 'commands'):
-            return
-        self.append_write_buf(protocol.CreatePacket('pong'))
+        self.append_write_buf(protocol.CreatePacket(b'pong'))
         return True
 
     @staticmethod
@@ -572,21 +549,21 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
         logger.debug(
             'remote node incoming address: %s:%i',
             self.destination.host, self.peerNode.port)
-        logger.debug('user agent: %s', self.userAgent)
+        logger.debug('user agent: %s', self.userAgent.decode("utf-8", "replace"))
         logger.debug('streams: [%s]', ','.join(map(str, self.streams)))
         if not self.peerValidityChecks():
             # ABORT afterwards
             return True
-        self.append_write_buf(protocol.CreatePacket('verack'))
+        self.append_write_buf(protocol.CreatePacket(b'verack'))
         self.verackSent = True
         ua_valid = re.match(
-            r'^/[a-zA-Z]+:[0-9]+\.?[\w\s\(\)\./:;-]*/$', self.userAgent)
+            r'^/[a-zA-Z]+:[0-9]+\.?[\w\s\(\)\./:;-]*/$', _restr(self.userAgent))
         if not ua_valid:
-            self.userAgent = '/INVALID:0/'
+            self.userAgent = b'/INVALID:0/'
         if not self.isOutbound:
             self.append_write_buf(protocol.assembleVersionMessage(
                 self.destination.host, self.destination.port,
-                self.pool.streams, dandelion_ins.enabled, True,
+                network.connectionpool.pool.streams, dandelion_ins.enabled, True,
                 nodeid=self.nodeid))
             logger.debug(
                 '%(host)s:%(port)i sending version',
@@ -642,9 +619,8 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
                 'Closed connection to %s because there is no overlapping'
                 ' interest in streams.', self.destination)
             return False
-        if self.pool.inboundConnections.get(
-                self.destination) and not \
-                config.safeGetBoolean('bootstrap', 'dup_ip'):
+        if network.connectionpool.pool.inboundConnections.get(
+                self.destination):
             try:
                 if not protocol.checkSocksIP(self.destination.host):
                     self.append_write_buf(protocol.assembleErrorMessage(
@@ -661,8 +637,8 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
             # or server full report the same error to counter deanonymisation
             if (
                 Peer(self.destination.host, self.peerNode.port)
-                in self.pool.inboundConnections
-                or len(self.pool)
+                in network.connectionpool.pool.inboundConnections
+                or len(network.connectionpool.pool)
                 > config.safeGetInt(
                     'bitmessagesettings', 'maxtotalconnections')
                 + config.safeGetInt(
@@ -674,7 +650,7 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
                     'Closed connection to %s due to server full'
                     ' or duplicate inbound/outbound.', self.destination)
                 return False
-        if self.pool.isAlreadyConnected(self.nonce):
+        if network.connectionpool.pool.isAlreadyConnected(self.nonce):
             self.append_write_buf(protocol.assembleErrorMessage(
                 errorText="I'm connected to myself. Closing connection.",
                 fatal=2))
@@ -685,9 +661,10 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
 
         return True
 
-    def stopDownloadingObject(self, hashId, forwardAnyway=False):
+    @staticmethod
+    def stopDownloadingObject(hashId, forwardAnyway=False):
         """Stop downloading object *hashId*"""
-        for connection in self.pool.connections():
+        for connection in network.connectionpool.pool.connections():
             try:
                 del connection.objectsNewToMe[hashId]
             except KeyError:
@@ -699,7 +676,7 @@ class BMProto(AdvancedDispatcher, ObjectTracker):
                 except KeyError:
                     pass
         try:
-            del missingObjects[hashId]
+            del missingObjects[bytes(hashId)]
         except KeyError:
             pass
 

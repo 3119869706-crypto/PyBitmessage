@@ -22,8 +22,7 @@ except ImportError:
 
     def connect_plugin(sound_file):
         """This function implements the entry point."""
-        # pylint: disable=global-statement,global-variable-not-assigned
-        global play_cmd
+        global play_cmd  # pylint: disable=global-statement
 
         ext = os.path.splitext(sound_file)[-1]
         try:

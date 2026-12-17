@@ -6,7 +6,7 @@ Tests for core and those that do not work outside
 import atexit
 import os
 import pickle  # nosec
-import Queue
+from six.moves import queue as Queue
 import random  # nosec
 import shutil
 import socket
@@ -15,6 +15,8 @@ import sys
 import threading
 import time
 import unittest
+import six
+import sqlite3
 
 import protocol
 import state
@@ -31,6 +33,7 @@ from network.node import Node, Peer
 from network.tcp import Socks4aBMConnection, Socks5BMConnection, TCPConnection
 from queues import excQueue
 from version import softwareVersion
+from dbcompat import dbstr
 
 from common import cleanup
 
@@ -63,13 +66,6 @@ def pickle_knownnodes():
 class TestCore(unittest.TestCase):
     """Test case, which runs in main pybitmessage thread"""
     addr = 'BM-2cVvkzJuQDsQHLqxRXc6HZGPLZnkBLzEZY'
-
-    @classmethod
-    def setUpClass(cls):
-        super(TestCore, cls).setUpClass()
-        if not config.has_section('bootstrap'):
-            config.add_section('bootstrap')
-        config.set('bootstrap', 'testnet', 'True')
 
     def tearDown(self):
         """Reset possible unexpected settings after test"""
@@ -144,8 +140,8 @@ class TestCore(unittest.TestCase):
     @staticmethod
     def _outdate_knownnodes():
         with knownnodes.knownNodesLock:
-            for nodes in knownnodes.knownNodes.itervalues():
-                for node in nodes.itervalues():
+            for nodes in six.itervalues(knownnodes.knownNodes):
+                for node in six.itervalues(nodes):
                     node['lastseen'] -= 2419205  # older than 28 days
 
     def test_knownnodes_pickle(self):
@@ -153,9 +149,9 @@ class TestCore(unittest.TestCase):
         pickle_knownnodes()
         self._wipe_knownnodes()
         knownnodes.readKnownNodes()
-        for nodes in knownnodes.knownNodes.itervalues():
+        for nodes in six.itervalues(knownnodes.knownNodes):
             self_count = n = 0
-            for n, node in enumerate(nodes.itervalues()):
+            for n, node in enumerate(six.itervalues(nodes)):
                 if node.get('self'):
                     self_count += 1
             self.assertEqual(n - self_count, 2)
@@ -166,7 +162,7 @@ class TestCore(unittest.TestCase):
         self._wipe_knownnodes()
         knownnodes.readKnownNodes()
         self.assertGreaterEqual(
-            len(knownnodes.knownNodes[1]), len(knownnodes.TESTNET_NODES))
+            len(knownnodes.knownNodes[1]), len(knownnodes.DEFAULT_NODES))
 
     def test_0_cleaner(self):
         """test knownnodes starvation leading to IndexError in Asyncore"""
@@ -189,11 +185,11 @@ class TestCore(unittest.TestCase):
         knownnodes.cleanupKnownNodes(connectionpool.pool)
         time.sleep(5)
 
-    def _check_connection(self, full=False, timeout=360):
+    def _check_connection(self, full=False):
         """
-        Check if there is at least one outbound connection to a
-        non-bootstrap remote host within *timeout* seconds.
-        Bootstrap connections are ignored.
+        Check if there is at least one outbound connection to remote host
+        with name not starting with "bootstrap" in 6 minutes at most,
+        fail otherwise.
         """
         _started = time.time()
         config.remove_option('bitmessagesettings', 'dontconnect')
@@ -205,25 +201,32 @@ class TestCore(unittest.TestCase):
             connection_base = Socks4aBMConnection
         else:
             connection_base = TCPConnection
-        while time.time() - _started < timeout:
+        c = 360
+        while c > 0:
             time.sleep(1)
-            for peer, con in connectionpool.pool.outboundConnections.items():
+            c -= 2
+            for peer, con in six.iteritems(connectionpool.pool.outboundConnections):
                 if (
-                        peer.host.startswith('bootstrap')
-                        or peer.host == 'quzwelsuziwqgpt2.onion'
+                    peer.host.startswith('bootstrap')
+                    or peer.host == 'quzwelsuziwqgpt2.onion'
                 ):
-                    continue
-                self.assertIsInstance(con, connection_base)
-                self.assertNotEqual(peer.host, '127.0.0.1')
-                if full and not con.fullyEstablished:
-                    continue
-                return
+                    if c < 60:
+                        self.fail(
+                            'Still connected to bootstrap node %s after %.2f'
+                            ' seconds' % (peer, time.time() - _started))
+                    c += 1
+                    break
+                else:
+                    self.assertIsInstance(con, connection_base)
+                    self.assertNotEqual(peer.host, '127.0.0.1')
+                    if full and not con.fullyEstablished:
+                        continue
+                    return
         self.fail(
-            'No non-bootstrap connection found in %.0f sec'
-            % (time.time() - _started))
+            'Failed to connect during %.2f sec' % (time.time() - _started))
 
     def _check_knownnodes(self):
-        for stream in knownnodes.knownNodes.itervalues():
+        for stream in six.itervalues(knownnodes.knownNodes):
             for peer in stream:
                 if peer.host.startswith('bootstrap'):
                     self.fail(
@@ -239,7 +242,7 @@ class TestCore(unittest.TestCase):
         self._initiate_bootstrap()
         for port in [8080, 8444]:
             for item in socket.getaddrinfo(
-                    'bootstrap%s.testnet.bitmessage.org' % port, 80):
+                    'bootstrap%s.bitmessage.org' % port, 80):
                 try:
                     addr = item[4][0]
                     socket.inet_aton(item[4][0])
@@ -268,7 +271,6 @@ class TestCore(unittest.TestCase):
         self._check_connection()
         self._check_knownnodes()
 
-    @unittest.skip('There are no onion bootstrap servers available')
     @unittest.skipIf(tor_port_free, 'no running tor detected')
     def test_onionservicesonly(self):
         """ensure bitmessage doesn't try to connect to non-onion nodes
@@ -278,8 +280,8 @@ class TestCore(unittest.TestCase):
         config.set('bitmessagesettings', 'onionservicesonly', 'true')
         self._load_knownnodes(knownnodes_file + '.bak')
         if len([
-                node for node in knownnodes.knownNodes[1]
-                if node.host.endswith('.onion')
+            node for node in knownnodes.knownNodes[1]
+            if node.host.endswith('.onion')
         ]) < 3:  # generate fake onion nodes if have not enough
             with knownnodes.knownNodesLock:
                 for f in ('a', 'b', 'c', 'd'):
@@ -347,12 +349,18 @@ class TestCore(unittest.TestCase):
             subject=subject, message=message
         )
         queryreturn = sqlQuery(
-            '''select msgid from sent where ackdata=?''', result)
-        self.assertNotEqual(queryreturn[0][0] if queryreturn else '', '')
+            '''select msgid from sent where ackdata=?''', sqlite3.Binary(result))
+        if len(queryreturn) < 1:
+            queryreturn = sqlQuery(
+                '''select msgid from sent where ackdata=CAST(? AS TEXT)''', result)
+        self.assertNotEqual(queryreturn[0][0] if queryreturn else b'', b'')
 
         column_type = sqlQuery(
-            '''select typeof(msgid) from sent where ackdata=?''', result)
-        self.assertEqual(column_type[0][0] if column_type else '', 'text')
+            '''select typeof(msgid) from sent where ackdata=?''', sqlite3.Binary(result))
+        if len(column_type) < 1:
+            column_type = sqlQuery(
+                '''select typeof(msgid) from sent where ackdata=CAST(? AS TEXT)''', result)
+        self.assertEqual(column_type[0][0] if column_type else '', 'blob')
 
     @unittest.skipIf(frozen, 'not packed test_pattern into the bundle')
     def test_old_knownnodes_pickle(self):
@@ -370,7 +378,7 @@ class TestCore(unittest.TestCase):
     @staticmethod
     def delete_address_from_addressbook(address):
         """Clean up addressbook"""
-        sqlQuery('''delete from addressbook where address=?''', address)
+        sqlQuery('''delete from addressbook where address=?''', dbstr(address))
 
     def test_add_same_address_twice_in_addressbook(self):
         """checking same address is added twice in addressbook"""
@@ -384,7 +392,7 @@ class TestCore(unittest.TestCase):
         """checking is address added in addressbook or not"""
         helper_addressbook.insert(label='test1', address=self.addr)
         queryreturn = sqlQuery(
-            'select count(*) from addressbook where address=?', self.addr)
+            'select count(*) from addressbook where address=?', dbstr(self.addr))
         self.assertEqual(queryreturn[0][0], 1)
         self.delete_address_from_addressbook(self.addr)
 

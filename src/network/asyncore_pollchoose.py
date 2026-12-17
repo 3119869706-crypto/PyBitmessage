@@ -19,6 +19,7 @@ from errno import (
     ENOTCONN, ENOTSOCK, EPIPE, ESHUTDOWN, ETIMEDOUT, EWOULDBLOCK, errorcode
 )
 from threading import current_thread
+from six.moves.reprlib import repr
 
 
 try:
@@ -233,13 +234,13 @@ def select_poller(timeout=0.0, map=None):
             if err.args[0] in (WSAENOTSOCK, ):
                 return
 
-        for fd in random.sample(r, len(r)):  # nosec B311
+        for fd in random.sample(r, len(r)):
             obj = map.get(fd)
             if obj is None:
                 continue
             read(obj)
 
-        for fd in random.sample(w, len(w)):  # nosec B311
+        for fd in random.sample(w, len(w)):
             obj = map.get(fd)
             if obj is None:
                 continue
@@ -297,7 +298,7 @@ def poll_poller(timeout=0.0, map=None):
         except socket.error as err:
             if err.args[0] in (EBADF, WSAENOTSOCK, EINTR):
                 return
-        for fd, flags in random.sample(r, len(r)):  # nosec B311
+        for fd, flags in random.sample(r, len(r)):
             obj = map.get(fd)
             if obj is None:
                 continue
@@ -357,7 +358,7 @@ def epoll_poller(timeout=0.0, map=None):
             if err.args[0] != EINTR:
                 raise
             r = []
-        for fd, flags in random.sample(r, len(r)):  # nosec B311
+        for fd, flags in random.sample(r, len(r)):
             obj = map.get(fd)
             if obj is None:
                 continue
@@ -420,7 +421,7 @@ def kqueue_poller(timeout=0.0, map=None):
 
         events = kqueue_poller.pollster.control(updates, selectables, timeout)
         if len(events) > 1:
-            events = random.sample(events, len(events))  # nosec B311
+            events = random.sample(events, len(events))
 
         for event in events:
             fd = event.ident
@@ -478,7 +479,7 @@ def loop(timeout=30.0, use_poll=False, map=None, count=None, poller=None):
         # then poll
         poller(subtimeout, map)
         if isinstance(count, int):
-            count = count - 1  # pylint: disable=redefined-variable-type
+            count = count - 1
 
 
 class dispatcher(object):
@@ -509,7 +510,7 @@ class dispatcher(object):
             # Set to nonblocking just to make sure for cases where we
             # get a socket from a blocking source.
             sock.setblocking(0)
-            self.set_socket(sock)
+            self.set_socket(sock, map)
             self.connected = True
             # The constructor no longer requires that the socket
             # passed be connected.
@@ -524,7 +525,7 @@ class dispatcher(object):
                     # The socket is broken in some unknown way, alert
                     # the user and remove it from the map (to prevent
                     # polling of broken sockets).
-                    self.del_channel()
+                    self.del_channel(map)
                     raise
         else:
             self.socket = None
@@ -544,28 +545,32 @@ class dispatcher(object):
 
     __str__ = __repr__
 
-    def add_channel(self):
-        """Add a channel to the asyncore map set during __init__."""
+    def add_channel(self, map=None):
+        """Add a channel"""
         # pylint: disable=attribute-defined-outside-init
-        self._map[self._fileno] = self
+        if map is None:
+            map = self._map
+        map[self._fileno] = self
         self.poller_flags = 0
         self.poller_filter = 0
 
-    def del_channel(self):
-        """Delete a channel from the asyncore map set during __init__."""
+    def del_channel(self, map=None):
+        """Delete a channel"""
         fd = self._fileno
-        if fd in self._map:
-            del self._map[fd]
+        if map is None:
+            map = self._map
+        if fd in map:
+            del map[fd]
         if self._fileno:
             try:
                 kqueue_poller.pollster.control([select.kevent(
                     fd, select.KQ_FILTER_READ, select.KQ_EV_DELETE)], 0)
-            except (AttributeError, KeyError, TypeError, IOError, OSError):
+            except(AttributeError, KeyError, TypeError, IOError, OSError):
                 pass
             try:
                 kqueue_poller.pollster.control([select.kevent(
                     fd, select.KQ_FILTER_WRITE, select.KQ_EV_DELETE)], 0)
-            except (AttributeError, KeyError, TypeError, IOError, OSError):
+            except(AttributeError, KeyError, TypeError, IOError, OSError):
                 pass
             try:
                 epoll_poller.pollster.unregister(fd)
@@ -591,15 +596,11 @@ class dispatcher(object):
         sock.setblocking(0)
         self.set_socket(sock)
 
-    def set_socket(self, sock):
-        """Set socket without registering in the asyncore map.
-
-        Registration is deferred to an explicit add_channel() call,
-        typically done by BMConnectionPool.addConnection() after the
-        connection is fully initialised with a pool reference.
-        """
+    def set_socket(self, sock, map=None):
+        """Set socket"""
         self.socket = sock
         self._fileno = sock.fileno()
+        self.add_channel(map)
 
     def set_reuse_addr(self):
         """try to re-use a server port if possible"""
@@ -722,21 +723,6 @@ class dispatcher(object):
         except socket.error as why:
             if why.args[0] not in (ENOTCONN, EBADF):
                 raise
-
-    # cheap inheritance, used to pass all other attribute
-    # references to the underlying socket object.
-    def __getattr__(self, attr):
-        try:
-            retattr = getattr(self.socket, attr)
-        except AttributeError:
-            raise AttributeError(
-                "%s instance has no attribute '%s'"
-                % (self.__class__.__name__, attr))
-        else:
-            msg = "%(me)s.%(attr)s is deprecated; use %(me)s.socket.%(attr)s"\
-                  " instead" % {'me': self.__class__.__name__, 'attr': attr}
-            warnings.warn(msg, DeprecationWarning, stacklevel=2)
-            return retattr
 
     # log and log_info may be overridden to provide more sophisticated
     # logging and warning methods. In general, log is for 'hit' logging

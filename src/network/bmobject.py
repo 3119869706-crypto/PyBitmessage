@@ -6,6 +6,7 @@ import time
 
 import protocol
 import state
+import network.connectionpool  # use long name to address recursive import
 from network import dandelion_ins
 from highlevelcrypto import calculateInventoryHash
 
@@ -39,7 +40,7 @@ class BMObjectAlreadyHaveError(Exception):
     errorCodes = ("Already have this object")
 
 
-class BMObject(object):
+class BMObject(object):  # pylint: disable=too-many-instance-attributes
     """Bitmessage Object as a class."""
 
     # max TTL, 28 days and 3 hours
@@ -56,7 +57,7 @@ class BMObject(object):
             streamNumber,
             data,
             payloadOffset
-    ):
+    ):  # pylint: disable=too-many-arguments
         self.nonce = nonce
         self.expiresTime = expiresTime
         self.objectType = objectType
@@ -92,14 +93,14 @@ class BMObject(object):
             # .. todo::  remove from download queue
             raise BMObjectExpiredError()
 
-    def checkStream(self, streams):
+    def checkStream(self):
         """Check if object's stream matches streams we are interested in"""
         if self.streamNumber < protocol.MIN_VALID_STREAM \
            or self.streamNumber > protocol.MAX_VALID_STREAM:
             logger.warning(
                 'The object has invalid stream: %s', self.streamNumber)
             raise BMObjectInvalidError()
-        if self.streamNumber not in streams:
+        if self.streamNumber not in network.connectionpool.pool.streams:
             logger.debug(
                 'The streamNumber %i isn\'t one we are interested in.',
                 self.streamNumber)

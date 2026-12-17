@@ -9,21 +9,32 @@ import sys
 import time
 import random
 
-from . import asyncore_pollchoose as asyncore
-from . import knownnodes
+from network import asyncore_pollchoose as asyncore
+from network import knownnodes
 import protocol
 import state
 from bmconfigparser import config
 from .connectionchooser import chooseConnection
 from .node import Peer
 from .proxy import Proxy
+from .tcp import (
+    bootstrap, Socks4aBMConnection, Socks5BMConnection,
+    TCPConnection, TCPServer)
+from .udp import UDPSocket
 
 logger = logging.getLogger('default')
 
 
+def _ends_with(s, tail):
+    try:
+        return s.endswith(tail)
+    except:
+        return s.decode("utf-8", "replace").endswith(tail)
+
 class BMConnectionPool(object):
     """Pool of all existing connections"""
     # pylint: disable=too-many-instance-attributes
+
     trustedPeer = None
     """
     If the trustedpeer option is specified in keys.dat then this will
@@ -64,12 +75,6 @@ class BMConnectionPool(object):
                 'Bad trustedpeer config setting! It should be set as'
                 ' trustedpeer=<hostname>:<portnumber>'
             )
-
-        # default timeout 300, lower than 30 doesn't make much practical sense
-        self.idleTimeout = max([30,
-                                config.safeGetInt('bootstrap',
-                                                  'idle_timeout', 300)
-                                ])
 
     def __len__(self):
         return len(self.outboundConnections) + len(self.inboundConnections)
@@ -125,9 +130,6 @@ class BMConnectionPool(object):
 
     def addConnection(self, connection):
         """Add a connection object to our internal dict"""
-        from .udp import UDPSocket
-        connection.pool = self
-        connection.add_channel()
         if isinstance(connection, UDPSocket):
             return
         if connection.isOutbound:
@@ -141,8 +143,6 @@ class BMConnectionPool(object):
 
     def removeConnection(self, connection):
         """Remove a connection from our internal dict"""
-        from .tcp import TCPServer
-        from .udp import UDPSocket
         if isinstance(connection, UDPSocket):
             del self.udpSockets[connection.listening.host]
         elif isinstance(connection, TCPServer):
@@ -166,8 +166,8 @@ class BMConnectionPool(object):
     @staticmethod
     def getListeningIP():
         """What IP are we supposed to be listening on?"""
-        if config.safeGet(
-                "bitmessagesettings", "onionhostname", "").endswith(".onion"):
+        if _ends_with(config.safeGet(
+                "bitmessagesettings", "onionhostname", ""), ".onion"):
             host = config.safeGet(
                 "bitmessagesettings", "onionbindip")
         else:
@@ -184,14 +184,11 @@ class BMConnectionPool(object):
 
     def startListening(self, bind=None):
         """Open a listening socket and start accepting connections on it"""
-        from .tcp import TCPServer
         if bind is None:
             bind = self.getListeningIP()
         port = config.safeGetInt("bitmessagesettings", "port")
         # correct port even if it changed
         ls = TCPServer(host=bind, port=port)
-        ls.pool = self
-        ls.add_channel()
         self.listeningSockets[ls.destination] = ls
 
     def startUDPSocket(self, bind=None):
@@ -199,7 +196,6 @@ class BMConnectionPool(object):
         Open an UDP socket. Depending on settings, it can either only
         accept incoming UDP packets, or also be able to send them.
         """
-        from .udp import UDPSocket
         if bind is None:
             host = self.getListeningIP()
             udpSocket = UDPSocket(host=host, announcing=True)
@@ -208,15 +204,10 @@ class BMConnectionPool(object):
                 udpSocket = UDPSocket(announcing=False)
             else:
                 udpSocket = UDPSocket(host=bind, announcing=True)
-        udpSocket.pool = self
-        udpSocket.add_channel()
         self.udpSockets[udpSocket.listening.host] = udpSocket
 
     def startBootstrappers(self):
         """Run the process of resolving bootstrap hostnames"""
-        from .tcp import (
-            bootstrap, Socks4aBMConnection, Socks5BMConnection,
-            TCPConnection)
         proxy_type = config.safeGet(
             'bitmessagesettings', 'socksproxytype')
         # A plugins may be added here
@@ -238,10 +229,7 @@ class BMConnectionPool(object):
         bootstrapper = bootstrap(connection_base)
         if not hostname:
             port = random.choice([8080, 8444])  # nosec B311
-            if config.safeGetBoolean('bootstrap', 'testnet'):
-                hostname = 'bootstrap%s.testnet.bitmessage.org' % port
-            else:
-                hostname = 'bootstrap%s.bitmessage.org' % port
+            hostname = 'bootstrap%s.bitmessage.org' % port
         else:
             port = 8444
         self.addConnection(bootstrapper(hostname, port))
@@ -270,9 +258,6 @@ class BMConnectionPool(object):
                 'bitmessagesettings', 'onionhostname', '')
         ):
             acceptConnections = False
-
-        from .tcp import (
-            Socks4aBMConnection, Socks5BMConnection, TCPConnection)
 
         # pylint: disable=too-many-nested-blocks
         if spawnConnections:
@@ -304,9 +289,8 @@ class BMConnectionPool(object):
                 1 for c in self.outboundConnections.values()
                 if (c.connected and c.fullyEstablished))
             pending = len(self.outboundConnections) - established
-            maxOutbound = config.safeGetInt(
-                'bitmessagesettings', 'maxoutboundconnections')
-            if established < maxOutbound:
+            if established < config.safeGetInt(
+                    'bitmessagesettings', 'maxoutboundconnections'):
                 for i in range(
                         state.maximumNumberOfHalfOpenConnections - pending):
                     try:
@@ -316,9 +300,7 @@ class BMConnectionPool(object):
                         continue
                     if chosen in self.outboundConnections:
                         continue
-                    if chosen.host in self.inboundConnections \
-                            and not config.safeGetBoolean(
-                                'bootstrap', 'dup_ip'):
+                    if chosen.host in self.inboundConnections:
                         continue
                     # don't connect to self
                     if chosen in state.ownAddresses:
@@ -331,16 +313,14 @@ class BMConnectionPool(object):
                     for j in self.outboundConnections.values():
                         if host_network_group == j.network_group:
                             same_group = True
-                            if chosen.host == j.destination.host \
-                                    and not config.safeGetBoolean(
-                                        'bootstrap', 'commands'):
+                            if chosen.host == j.destination.host:
                                 knownnodes.decreaseRating(chosen)
                             break
                     if same_group:
                         continue
 
                     try:
-                        if chosen.host.endswith(".onion") and Proxy.onion_proxy:
+                        if _ends_with(chosen.host, ".onion") and Proxy.onion_proxy:
                             if onionsocksproxytype == "SOCKS5":
                                 self.addConnection(Socks5BMConnection(chosen))
                             elif onionsocksproxytype == "SOCKS4a":
@@ -404,17 +384,14 @@ class BMConnectionPool(object):
         for i in self.connections():
             minTx = time.time() - 20
             if i.fullyEstablished:
-                minTx -= self.idleTimeout - 20
+                minTx -= 300 - 20
             if i.lastTx < minTx:
-                if not i.fullyEstablished:
+                if i.fullyEstablished:
+                    i.append_write_buf(protocol.CreatePacket(b'ping'))
+                else:
                     i.close_reason = "Timeout (%is)" % (
                         time.time() - i.lastTx)
                     i.set_state("close")
-                elif config.safeGetBoolean('bootstrap', 'commands'):
-                    i.close_reason = "Bootstrap idle"
-                    i.set_state("close")
-                else:
-                    i.append_write_buf(protocol.CreatePacket('ping'))
         for i in (
             self.connections()
             + list(self.listeningSockets.values()) + list(self.udpSockets.values())
@@ -431,4 +408,4 @@ class BMConnectionPool(object):
             self.removeConnection(i)
 
 
-pool = None
+pool = BMConnectionPool()

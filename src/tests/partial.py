@@ -2,8 +2,8 @@
 
 import os
 import sys
-import time
 import unittest
+import six
 
 from pybitmessage import pathmagic
 
@@ -23,18 +23,15 @@ class TestPartialRun(unittest.TestCase):
         import state
 
         from debug import logger  # noqa:F401 pylint: disable=unused-variable
-        if sys.hexversion >= 0x3000000:
-            # pylint: disable=no-name-in-module
+        if six.PY3:
+            # pylint: disable=no-name-in-module,relative-import
             from mockbm import network as network_mock
             import network
             network.stats = network_mock.stats
 
         state.shutdown = 0
         cls.state = state
-        # Reuse the existing singleton so that every module which already
-        # did ``from bmconfigparser import config`` keeps a valid reference.
-        # read() calls _reset() internally, giving each test a clean slate.
-        cls.config = bmconfigparser.config
+        bmconfigparser.config = cls.config = bmconfigparser.BMConfigParser()
         cls.config.read()
 
     @classmethod
@@ -43,5 +40,3 @@ class TestPartialRun(unittest.TestCase):
         # deactivate pathmagic
         os.chdir(cls.dirs[0])
         sys.path.remove(cls.dirs[1])
-        time.sleep(5)
-        cls.state.shutdown = 0

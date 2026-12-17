@@ -4,8 +4,8 @@ import logging
 import os
 import re
 import time
-
 import six
+
 from six.moves import range
 
 from bmconfigparser import config

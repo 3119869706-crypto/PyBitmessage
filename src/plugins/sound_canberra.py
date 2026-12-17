@@ -3,7 +3,7 @@
 Sound theme plugin using pycanberra
 """
 
-import pycanberra  # pylint: disable=import-error
+import pycanberra
 from pybitmessage.bitmessageqt import sound
 
 _canberra = pycanberra.Canberra()

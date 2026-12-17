@@ -2,10 +2,10 @@
 Process data incoming from network
 """
 import errno
+from six.moves import queue as Queue
 import socket
 
-from six.moves import queue
-
+from network import connectionpool
 from network.advanceddispatcher import UnknownStateError
 from network import receiveDataQueue
 from .threads import StoppableThread
@@ -14,15 +14,14 @@ from .threads import StoppableThread
 class ReceiveQueueThread(StoppableThread):
     """This thread processes data received from the network
     (which is done by the asyncore thread)"""
-    def __init__(self, num, pool):
+    def __init__(self, num=0):
         super(ReceiveQueueThread, self).__init__(name="ReceiveQueue_%i" % num)
-        self.pool = pool
 
     def run(self):
         while not self._stopped:
             try:
                 dest = receiveDataQueue.get(block=True, timeout=1)
-            except queue.Empty:
+            except Queue.Empty:
                 continue
 
             if self._stopped:
@@ -36,7 +35,7 @@ class ReceiveQueueThread(StoppableThread):
             # enough data, or the connection is to be aborted
 
             try:
-                connection = self.pool.getConnectionByAddr(dest)
+                connection = connectionpool.pool.getConnectionByAddr(dest)
             # connection object not found
             except KeyError:
                 receiveDataQueue.task_done()

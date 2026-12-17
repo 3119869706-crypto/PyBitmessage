@@ -60,7 +60,7 @@ class singleinstance(object):
                         ' already running')
                 raise
             else:
-                pidLine = "%i\n" % self.lockPid
+                pidLine = ("%i\n" % self.lockPid).encode()
                 os.write(self.fd, pidLine)
         else:  # non Windows
             self.fp = open(self.lockfile, 'a+')

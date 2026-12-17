@@ -57,8 +57,6 @@ To use the API concider such simple example:
 For further examples please reference `.tests.test_api`.
 """
 
-# pylint: disable=too-many-lines
-
 import base64
 import errno
 import hashlib
@@ -69,30 +67,43 @@ import subprocess  # nosec B404
 import time
 from binascii import hexlify, unhexlify
 from struct import pack, unpack
+import sqlite3
 
 import six
 from six.moves import configparser, http_client, xmlrpc_server
-from six.moves.reprlib import repr  # pylint: disable=redefined-builtin,import-error
+from six.moves.reprlib import repr
+from dbcompat import dbstr
 
 import helper_inbox
 import helper_sent
-import proofofwork
 import protocol
+import proofofwork
 import queues
 import shared
+
 import shutdown
 import state
-from addresses import (addBMIfNotPresent, decodeAddress, decodeVarint,
-                       varintDecodeError)
+from addresses import (
+    addBMIfNotPresent,
+    decodeAddress,
+    decodeVarint,
+    varintDecodeError
+)
 from bmconfigparser import config
 from debug import logger
-from defaults import (networkDefaultPayloadLengthExtraBytes,
-                      networkDefaultProofOfWorkNonceTrialsPerByte)
-from helper_sql import (SqlBulkExecute, sql_ready, sqlExecute, sqlQuery,
-                        sqlStoredProcedure)
+from defaults import (
+    networkDefaultProofOfWorkNonceTrialsPerByte,
+    networkDefaultPayloadLengthExtraBytes)
+from helper_sql import (
+    SqlBulkExecute, sqlExecute, sqlQuery, sqlStoredProcedure, sql_ready)
 from highlevelcrypto import calculateInventoryHash
 
-from network import StoppableThread, invQueue, stats
+try:
+    from network import connectionpool
+except ImportError:
+    connectionpool = None
+
+from network import stats, StoppableThread, invQueue
 from version import softwareVersion
 
 try:  # TODO: write tests for XML vulnerabilities
@@ -114,25 +125,25 @@ class ErrorCodes(type):
         0: 'Invalid command parameters number',
         1: 'The specified passphrase is blank.',
         2: 'The address version number currently must be 3, 4, or 0'
-           ' (which means auto-select).',
+        ' (which means auto-select).',
         3: 'The stream number must be 1 (or 0 which means'
-           ' auto-select). Others aren\'t supported.',
+        ' auto-select). Others aren\'t supported.',
         4: 'Why would you ask me to generate 0 addresses for you?',
         5: 'You have (accidentally?) specified too many addresses to'
-           ' make. Maximum 999. This check only exists to prevent'
-           ' mischief; if you really want to create more addresses than'
-           ' this, contact the Bitmessage developers and we can modify'
-           ' the check or you can do it yourself by searching the source'
-           ' code for this message.',
+        ' make. Maximum 999. This check only exists to prevent'
+        ' mischief; if you really want to create more addresses than'
+        ' this, contact the Bitmessage developers and we can modify'
+        ' the check or you can do it yourself by searching the source'
+        ' code for this message.',
         6: 'The encoding type must be 2 or 3.',
         7: 'Could not decode address',
         8: 'Checksum failed for address',
         9: 'Invalid characters in address',
         10: 'Address version number too high (or zero)',
         11: 'The address version number currently must be 2, 3 or 4.'
-            ' Others aren\'t supported. Check the address.',
+        ' Others aren\'t supported. Check the address.',
         12: 'The stream number must be 1. Others aren\'t supported.'
-            ' Check the address.',
+        ' Check the address.',
         13: 'Could not find this address in your keys.dat file.',
         14: 'Your fromAddress is disabled. Cannot send.',
         15: 'Invalid ackData object size.',
@@ -140,20 +151,18 @@ class ErrorCodes(type):
         17: 'Label is not valid UTF-8 data.',
         18: 'Chan name does not match address.',
         19: 'The length of hash should be 32 bytes (encoded in hex'
-            ' thus 64 characters).',
+        ' thus 64 characters).',
         20: 'Invalid method:',
         21: 'Unexpected API Failure',
         22: 'Decode error',
         23: 'Bool expected in eighteenByteRipe',
         24: 'Chan address is already present.',
         25: 'Specified address is not a chan address.'
-            ' Use deleteAddress API call instead.',
+        ' Use deleteAddress API call instead.',
         26: 'Malformed varint in address: ',
-        27: 'Message is too long.',
-        28: 'Invalid parameter'
+        27: 'Message is too long.'
     }
 
-    # pylint: disable=no-member
     def __new__(mcs, name, bases, namespace):
         result = super(ErrorCodes, mcs).__new__(mcs, name, bases, namespace)
         for code in six.iteritems(mcs._CODES):
@@ -217,8 +226,8 @@ class singleAPI(StoppableThread):
         if config.safeGet(
                 'bitmessagesettings', 'apivariant') == 'json':
             try:
-                from jsonrpclib.SimpleJSONRPCServer import \
-                    SimpleJSONRPCServer as RPCServerBase
+                from jsonrpclib.SimpleJSONRPCServer import (
+                    SimpleJSONRPCServer as RPCServerBase)
             except ImportError:
                 logger.warning(
                     'jsonrpclib not available, failing back to XML-RPC')
@@ -469,7 +478,6 @@ class BMXMLRPCRequestHandler(xmlrpc_server.SimpleXMLRPCRequestHandler):
 class BMRPCDispatcher(object):
     """This class is used to dispatch API commands"""
 
-    # pylint: disable=inconsistent-return-statements
     @staticmethod
     def _decode(text, decode_type):
         try:
@@ -519,19 +527,19 @@ class BMRPCDispatcher(object):
             status, addressVersionNumber, streamNumber, ripe)
 
     @staticmethod
-    def _dump_inbox_message(
+    def _dump_inbox_message(  # pylint: disable=too-many-arguments
             msgid, toAddress, fromAddress, subject, received,
             message, encodingtype, read):
         subject = shared.fixPotentiallyInvalidUTF8Data(subject)
         message = shared.fixPotentiallyInvalidUTF8Data(message)
         return {
             'msgid': hexlify(msgid),
-            'toAddress': toAddress,
-            'fromAddress': fromAddress,
+            'toAddress': toAddress.decode("utf-8", "replace"),
+            'fromAddress': fromAddress.decode("utf-8", "replace"),
             'subject': base64.b64encode(subject),
             'message': base64.b64encode(message),
             'encodingType': encodingtype,
-            'receivedTime': received,
+            'receivedTime': received.decode("utf-8", "replace"),
             'read': read
         }
 
@@ -552,39 +560,6 @@ class BMRPCDispatcher(object):
             'status': status,
             'ackData': hexlify(ackdata)
         }
-
-    @staticmethod
-    def _blackwhitelist_entries(kind='black'):
-        queryreturn = sqlQuery(
-            "SELECT label, address FROM %slist WHERE enabled = 1" % kind
-        )
-        data = [
-            {'label': base64.b64encode(
-                shared.fixPotentiallyInvalidUTF8Data(label)),
-             'address': address} for label, address in queryreturn
-        ]
-        return {'addresses': data}
-
-    def _blackwhitelist_add(self, address, label, kind='black'):
-        label = self._decode(label, "base64")
-        address = addBMIfNotPresent(address)
-        self._verifyAddress(address)
-        queryreturn = sqlQuery(
-            "SELECT address FROM %slist WHERE address=?" % kind, address)
-        if queryreturn != []:
-            sqlExecute(
-                "UPDATE %slist SET label=?, enabled=1 WHERE address=?" % kind,
-                address)
-        else:
-            sqlExecute(
-                "INSERT INTO %slist VALUES (?,?,1)" % kind, label, address)
-        queues.UISignalQueue.put(('rerenderBlackWhiteList', ''))
-
-    def _blackwhitelist_del(self, address, kind='black'):
-        address = addBMIfNotPresent(address)
-        self._verifyAddress(address)
-        sqlExecute("DELETE FROM %slist WHERE address=?" % kind, address)
-        queues.UISignalQueue.put(('rerenderBlackWhiteList', ''))
 
     # Request Handlers
 
@@ -626,11 +601,12 @@ class BMRPCDispatcher(object):
         """
         queryreturn = sqlQuery(
             "SELECT label, address from addressbook WHERE label = ?",
-            label
+            dbstr(label)
         ) if label else sqlQuery("SELECT label, address from addressbook")
         data = []
         for label, address in queryreturn:
             label = shared.fixPotentiallyInvalidUTF8Data(label)
+            address = address.decode("utf-8", "replace")
             data.append({
                 'label': base64.b64encode(label),
                 'address': address
@@ -646,12 +622,12 @@ class BMRPCDispatcher(object):
         self._verifyAddress(address)
         # TODO: add unique together constraint in the table
         queryreturn = sqlQuery(
-            "SELECT address FROM addressbook WHERE address=?", address)
+            "SELECT address FROM addressbook WHERE address=?", dbstr(address))
         if queryreturn != []:
             raise APIError(
                 16, 'You already have this address in your address book.')
 
-        sqlExecute("INSERT INTO addressbook VALUES(?,?)", label, address)
+        sqlExecute("INSERT INTO addressbook VALUES(?,?)", dbstr(label), dbstr(address))
         queues.UISignalQueue.put(('rerenderMessagelistFromLabels', ''))
         queues.UISignalQueue.put(('rerenderMessagelistToLabels', ''))
         queues.UISignalQueue.put(('rerenderAddressBook', ''))
@@ -663,71 +639,16 @@ class BMRPCDispatcher(object):
         """Delete an entry from address book."""
         address = addBMIfNotPresent(address)
         self._verifyAddress(address)
-        sqlExecute('DELETE FROM addressbook WHERE address=?', address)
+        sqlExecute('DELETE FROM addressbook WHERE address=?', dbstr(address))
         queues.UISignalQueue.put(('rerenderMessagelistFromLabels', ''))
         queues.UISignalQueue.put(('rerenderMessagelistToLabels', ''))
         queues.UISignalQueue.put(('rerenderAddressBook', ''))
         return "Deleted address book entry for %s if it existed" % address
 
-    @command('getBlackWhitelistKind')
-    def HandleGetBlackWhitelistKind(self):
-        """Get the list kind set in config - black or white."""
-        return self.config.get('bitmessagesettings', 'blackwhitelist')
-
-    @command('setBlackWhitelistKind')
-    def HandleSetBlackWhitelistKind(self, kind):
-        """Set the list kind used - black or white."""
-        blackwhitelist_kinds = ('black', 'white')
-        if kind not in blackwhitelist_kinds:
-            raise APIError(
-                28, 'Invalid kind, should be one of %s'
-                % (blackwhitelist_kinds,))
-        return self.config.set('bitmessagesettings', 'blackwhitelist', kind)
-
-    @command('listBlacklistEntries')
-    def HandleListBlacklistEntries(self):
-        """
-        Returns dict with a list of all blacklist entries (address and label)
-        in the *addresses* key.
-        """
-        return self._blackwhitelist_entries('black')
-
-    @command('listWhitelistEntries')
-    def HandleListWhitelistEntries(self):
-        """
-        Returns dict with a list of all whitelist entries (address and label)
-        in the *addresses* key.
-        """
-        return self._blackwhitelist_entries('white')
-
-    @command('addBlacklistEntry')
-    def HandleAddBlacklistEntry(self, address, label):
-        """Add an entry to blacklist. label must be base64 encoded."""
-        self._blackwhitelist_add(address, label, 'black')
-        return "Added address %s to blacklist" % address
-
-    @command('addWhitelistEntry')
-    def HandleAddWhitelistEntry(self, address, label):
-        """Add an entry to whitelist. label must be base64 encoded."""
-        self._blackwhitelist_add(address, label, 'white')
-        return "Added address %s to whitelist" % address
-
-    @command('deleteBlacklistEntry')
-    def HandleDeleteBlacklistEntry(self, address):
-        """Delete an entry from blacklist."""
-        self._blackwhitelist_del(address, 'black')
-        return "Deleted blacklist entry for %s if it existed" % address
-
-    @command('deleteWhitelistEntry')
-    def HandleDeleteWhitelistEntry(self, address):
-        """Delete an entry from whitelist."""
-        self._blackwhitelist_del(address, 'white')
-        return "Deleted whitelist entry for %s if it existed" % address
-
     @command('createRandomAddress')
     def HandleCreateRandomAddress(
-            self, label, eighteenByteRipe=False, totalDifficulty=0,
-            smallMessageDifficulty=0
+        self, label, eighteenByteRipe=False, totalDifficulty=0,
+        smallMessageDifficulty=0
     ):
         """
         Create one address using the random number generator.
@@ -765,11 +686,12 @@ class BMRPCDispatcher(object):
         ))
         return queues.apiAddressGeneratorReturnQueue.get()
 
+    # pylint: disable=too-many-arguments
     @command('createDeterministicAddresses')
     def HandleCreateDeterministicAddresses(
-            self, passphrase, numberOfAddresses=1, addressVersionNumber=0,
-            streamNumber=0, eighteenByteRipe=False, totalDifficulty=0,
-            smallMessageDifficulty=0
+        self, passphrase, numberOfAddresses=1, addressVersionNumber=0,
+        streamNumber=0, eighteenByteRipe=False, totalDifficulty=0,
+        smallMessageDifficulty=0
     ):
         """
         Create many addresses deterministically using the passphrase.
@@ -1001,6 +923,7 @@ class BMRPCDispatcher(object):
             " ORDER BY received"
         )
         return {"inboxMessages": [
+
             self._dump_inbox_message(*data) for data in queryreturn
         ]}
 
@@ -1035,20 +958,32 @@ class BMRPCDispatcher(object):
                     23, 'Bool expected in readStatus, saw %s instead.'
                     % type(readStatus))
             queryreturn = sqlQuery(
-                "SELECT read FROM inbox WHERE msgid=?", msgid)
+                "SELECT read FROM inbox WHERE msgid=?", sqlite3.Binary(msgid))
+            if len(queryreturn) < 1:
+                queryreturn = sqlQuery(
+                    "SELECT read FROM inbox WHERE msgid=CAST(? AS TEXT)", msgid)
             # UPDATE is slow, only update if status is different
             try:
                 if (queryreturn[0][0] == 1) != readStatus:
-                    sqlExecute(
+                    rowcount = sqlExecute(
                         "UPDATE inbox set read = ? WHERE msgid=?",
-                        readStatus, msgid)
+                        readStatus, sqlite3.Binary(msgid))
+                    if rowcount < 1:
+                        rowcount = sqlExecute(
+                            "UPDATE inbox set read = ? WHERE msgid=CAST(? AS TEXT)",
+                            readStatus, msgid)
                     queues.UISignalQueue.put(('changedInboxUnread', None))
             except IndexError:
                 pass
         queryreturn = sqlQuery(
             "SELECT msgid, toaddress, fromaddress, subject, received, message,"
-            " encodingtype, read FROM inbox WHERE msgid=?", msgid
+            " encodingtype, read FROM inbox WHERE msgid=?", sqlite3.Binary(msgid)
         )
+        if len(queryreturn) < 1:
+            queryreturn = sqlQuery(
+                "SELECT msgid, toaddress, fromaddress, subject, received, message,"
+                " encodingtype, read FROM inbox WHERE msgid=CAST(? AS TEXT)", msgid
+            )
         try:
             return {"inboxMessage": [
                 self._dump_inbox_message(*queryreturn[0])]}
@@ -1100,7 +1035,7 @@ class BMRPCDispatcher(object):
         queryreturn = sqlQuery(
             "SELECT msgid, toaddress, fromaddress, subject, received,"
             " message, encodingtype, read FROM inbox WHERE folder='inbox'"
-            " AND toAddress=?", toAddress)
+            " AND toAddress=?", dbstr(toAddress))
         return {"inboxMessages": [
             self._dump_inbox_message(*data) for data in queryreturn
         ]}
@@ -1117,8 +1052,14 @@ class BMRPCDispatcher(object):
         queryreturn = sqlQuery(
             "SELECT msgid, toaddress, fromaddress, subject, lastactiontime,"
             " message, encodingtype, status, ackdata FROM sent WHERE msgid=?",
-            msgid
+            sqlite3.Binary(msgid)
         )
+        if len(queryreturn) < 1:
+            queryreturn = sqlQuery(
+                "SELECT msgid, toaddress, fromaddress, subject, lastactiontime,"
+                " message, encodingtype, status, ackdata FROM sent WHERE msgid=CAST(? AS TEXT)",
+                msgid
+            )
         try:
             return {"sentMessage": [
                 self._dump_sent_message(*queryreturn[0])
@@ -1137,7 +1078,7 @@ class BMRPCDispatcher(object):
             "SELECT msgid, toaddress, fromaddress, subject, lastactiontime,"
             " message, encodingtype, status, ackdata FROM sent"
             " WHERE folder='sent' AND fromAddress=? ORDER BY lastactiontime",
-            fromAddress
+            dbstr(fromAddress)
         )
         return {"sentMessages": [
             self._dump_sent_message(*data) for data in queryreturn
@@ -1154,8 +1095,14 @@ class BMRPCDispatcher(object):
         queryreturn = sqlQuery(
             "SELECT msgid, toaddress, fromaddress, subject, lastactiontime,"
             " message, encodingtype, status, ackdata FROM sent"
-            " WHERE ackdata=?", ackData
+            " WHERE ackdata=?", sqlite3.Binary(ackData)
         )
+        if len(queryreturn) < 1:
+            queryreturn = sqlQuery(
+                "SELECT msgid, toaddress, fromaddress, subject, lastactiontime,"
+                " message, encodingtype, status, ackdata FROM sent"
+                " WHERE ackdata=CAST(? AS TEXT)", ackData
+            )
 
         try:
             return {"sentMessage": [
@@ -1175,7 +1122,9 @@ class BMRPCDispatcher(object):
         # Trash if in inbox table
         helper_inbox.trash(msgid)
         # Trash if in sent table
-        sqlExecute("UPDATE sent SET folder='trash' WHERE msgid=?", msgid)
+        rowcount = sqlExecute("UPDATE sent SET folder='trash' WHERE msgid=?", sqlite3.Binary(msgid))
+        if rowcount < 1:
+            sqlExecute("UPDATE sent SET folder='trash' WHERE msgid=CAST(? AS TEXT)", msgid)
         return 'Trashed message (assuming message existed).'
 
     @command('trashInboxMessage')
@@ -1189,13 +1138,15 @@ class BMRPCDispatcher(object):
     def HandleTrashSentMessage(self, msgid):
         """Trash sent message by msgid (encoded in hex)."""
         msgid = self._decode(msgid, "hex")
-        sqlExecute('''UPDATE sent SET folder='trash' WHERE msgid=?''', msgid)
+        rowcount = sqlExecute('''UPDATE sent SET folder='trash' WHERE msgid=?''', sqlite3.Binary(msgid))
+        if rowcount < 1:
+            sqlExecute('''UPDATE sent SET folder='trash' WHERE msgid=CAST(? AS TEXT)''', msgid)
         return 'Trashed sent message (assuming message existed).'
 
     @command('sendMessage')
     def HandleSendMessage(
-            self, toAddress, fromAddress, subject, message,
-            encodingType=2, TTL=4 * 24 * 60 * 60
+        self, toAddress, fromAddress, subject, message,
+        encodingType=2, TTL=4 * 24 * 60 * 60
     ):
         """
         Send the message and return ackdata (hex encoded string).
@@ -1232,9 +1183,9 @@ class BMRPCDispatcher(object):
 
         toLabel = ''
         queryreturn = sqlQuery(
-            "SELECT label FROM addressbook WHERE address=?", toAddress)
+            "SELECT label FROM addressbook WHERE address=?", dbstr(toAddress))
         try:
-            toLabel = queryreturn[0][0]
+            toLabel = queryreturn[0][0].decode("utf-8", "replace")
         except IndexError:
             pass
 
@@ -1246,7 +1197,7 @@ class BMRPCDispatcher(object):
 
     @command('sendBroadcast')
     def HandleSendBroadcast(
-            self, fromAddress, subject, message, encodingType=2,
+        self, fromAddress, subject, message, encodingType=2,
             TTL=4 * 24 * 60 * 60):
         """Send the broadcast message. Similiar to *sendMessage*."""
 
@@ -1299,9 +1250,12 @@ class BMRPCDispatcher(object):
             raise APIError(15, 'Invalid ackData object size.')
         ackdata = self._decode(ackdata, "hex")
         queryreturn = sqlQuery(
-            "SELECT status FROM sent where ackdata=?", ackdata)
+            "SELECT status FROM sent where ackdata=?", sqlite3.Binary(ackdata))
+        if len(queryreturn) < 1:
+            queryreturn = sqlQuery(
+                "SELECT status FROM sent where ackdata=CAST(? AS TEXT)", ackdata)
         try:
-            return queryreturn[0][0]
+            return queryreturn[0][0].decode("utf-8", "replace")
         except IndexError:
             return 'notfound'
 
@@ -1320,11 +1274,11 @@ class BMRPCDispatcher(object):
         # First we must check to see if the address is already in the
         # subscriptions list.
         queryreturn = sqlQuery(
-            "SELECT * FROM subscriptions WHERE address=?", address)
+            "SELECT * FROM subscriptions WHERE address=?", dbstr(address))
         if queryreturn:
             raise APIError(16, 'You are already subscribed to that address.')
         sqlExecute(
-            "INSERT INTO subscriptions VALUES (?,?,?)", label, address, True)
+            "INSERT INTO subscriptions VALUES (?,?,?)", dbstr(label), dbstr(address), True)
         shared.reloadBroadcastSendersForWhichImWatching()
         queues.UISignalQueue.put(('rerenderMessagelistFromLabels', ''))
         queues.UISignalQueue.put(('rerenderSubscriptions', ''))
@@ -1338,7 +1292,7 @@ class BMRPCDispatcher(object):
         """
 
         address = addBMIfNotPresent(address)
-        sqlExecute("DELETE FROM subscriptions WHERE address=?", address)
+        sqlExecute("DELETE FROM subscriptions WHERE address=?", dbstr(address))
         shared.reloadBroadcastSendersForWhichImWatching()
         queues.UISignalQueue.put(('rerenderMessagelistFromLabels', ''))
         queues.UISignalQueue.put(('rerenderSubscriptions', ''))
@@ -1356,6 +1310,7 @@ class BMRPCDispatcher(object):
         data = []
         for label, address, enabled in queryreturn:
             label = shared.fixPotentiallyInvalidUTF8Data(label)
+            address = address.decode("utf-8", "replace")
             data.append({
                 'label': base64.b64encode(label),
                 'address': address,
@@ -1365,9 +1320,9 @@ class BMRPCDispatcher(object):
 
     @command('disseminatePreEncryptedMsg', 'disseminatePreparedObject')
     def HandleDisseminatePreparedObject(
-            self, encryptedPayload,
-            nonceTrialsPerByte=networkDefaultProofOfWorkNonceTrialsPerByte,
-            payloadLengthExtraBytes=networkDefaultPayloadLengthExtraBytes
+        self, encryptedPayload,
+        nonceTrialsPerByte=networkDefaultProofOfWorkNonceTrialsPerByte,
+        payloadLengthExtraBytes=networkDefaultPayloadLengthExtraBytes
     ):
         """
         Handle a request to disseminate an encrypted message.
@@ -1403,10 +1358,15 @@ class BMRPCDispatcher(object):
                 / networkDefaultPayloadLengthExtraBytes,
             )
             powStartTime = time.time()
-            trialValue, nonce = proofofwork.calculate(
-                encryptedPayload, TTL,
-                nonceTrialsPerByte, payloadLengthExtraBytes
-            )
+            target = 2**64 / (
+                nonceTrialsPerByte * (
+                    len(encryptedPayload) + 8 + payloadLengthExtraBytes + ((
+                        TTL * (
+                            len(encryptedPayload) + 8 + payloadLengthExtraBytes
+                        )) / (2 ** 16))
+                ))
+            initialHash = hashlib.sha512(encryptedPayload).digest()
+            trialValue, nonce = proofofwork.run(target, initialHash)
             logger.info(
                 '(For msg message via API) Found proof of work %s\nNonce: %s\n'
                 'POW took %s seconds. %s nonce trials per second.',
@@ -1417,7 +1377,9 @@ class BMRPCDispatcher(object):
 
         inventoryHash = calculateInventoryHash(encryptedPayload)
         state.Inventory[inventoryHash] = (
-            objectType, toStreamNumber, encryptedPayload, expiresTime, b'')
+            objectType, toStreamNumber, encryptedPayload,
+            expiresTime, b''
+        )
         logger.info(
             'Broadcasting inv for msg(API disseminatePreEncryptedMsg'
             ' command): %s', hexlify(inventoryHash))
@@ -1429,7 +1391,9 @@ class BMRPCDispatcher(object):
         """Trash a sent message by ackdata (hex encoded)"""
         # This API method should only be used when msgid is not available
         ackdata = self._decode(ackdata, "hex")
-        sqlExecute("UPDATE sent SET folder='trash' WHERE ackdata=?", ackdata)
+        rowcount = sqlExecute("UPDATE sent SET folder='trash' WHERE ackdata=?", sqlite3.Binary(ackdata))
+        if rowcount < 1:
+            sqlExecute("UPDATE sent SET folder='trash' WHERE ackdata=CAST(? AS TEXT)", ackdata)
         return 'Trashed sent message (assuming message existed).'
 
     @command('disseminatePubkey')
@@ -1496,19 +1460,29 @@ class BMRPCDispatcher(object):
         # use it we'll need to fill out a field in our inventory database
         # which is blank by default (first20bytesofencryptedmessage).
         queryreturn = sqlQuery(
-            "SELECT hash, payload FROM inventory WHERE tag = ''"
-            " and objecttype = 2")
+            "SELECT hash, payload FROM inventory WHERE tag = ?"
+            " and objecttype = 2", sqlite3.Binary(b""))
+        if len(queryreturn) < 1:
+            queryreturn = sqlQuery(
+                "SELECT hash, payload FROM inventory WHERE tag = CAST(? AS TEXT)"
+                " and objecttype = 2", b"")
         with SqlBulkExecute() as sql:
             for hash01, payload in queryreturn:
                 readPosition = 16  # Nonce length + time length
                 # Stream Number length
                 readPosition += decodeVarint(
                     payload[readPosition:readPosition + 10])[1]
-                t = (payload[readPosition:readPosition + 32], hash01)
-                sql.execute("UPDATE inventory SET tag=? WHERE hash=?", *t)
+                t = (sqlite3.Binary(payload[readPosition:readPosition + 32]), sqlite3.Binary(hash01))
+                _, rowcount = sql.execute("UPDATE inventory SET tag=? WHERE hash=?", *t)
+                if rowcount < 1:
+                    t = (sqlite3.Binary(payload[readPosition:readPosition + 32]), hash01)
+                    sql.execute("UPDATE inventory SET tag=? WHERE hash=CAST(? AS TEXT)", *t)
 
         queryreturn = sqlQuery(
-            "SELECT payload FROM inventory WHERE tag = ?", requestedHash)
+            "SELECT payload FROM inventory WHERE tag = ?", sqlite3.Binary(requestedHash))
+        if len(queryreturn) < 1:
+            queryreturn = sqlQuery(
+                "SELECT payload FROM inventory WHERE tag = CAST(? AS TEXT)", requestedHash)
         return {"receivedMessageDatas": [
             {'data': hexlify(payload)} for payload, in queryreturn
         ]}
@@ -1550,18 +1524,18 @@ class BMRPCDispatcher(object):
         Returns bitmessage connection information as dict with keys *inbound*,
         *outbound*.
         """
-        if stats.pool is None:
-            raise APIError(21, 'Network is not started.')
+        if connectionpool is None:
+            raise APIError(21, 'Could not import BMConnectionPool.')
         inboundConnections = []
         outboundConnections = []
-        for i in stats.pool.inboundConnections.values():
+        for i in connectionpool.pool.inboundConnections.values():
             inboundConnections.append({
                 'host': i.destination.host,
                 'port': i.destination.port,
                 'fullyEstablished': i.fullyEstablished,
                 'userAgent': str(i.userAgent)
             })
-        for i in stats.pool.outboundConnections.values():
+        for i in connectionpool.pool.outboundConnections.values():
             outboundConnections.append({
                 'host': i.destination.host,
                 'port': i.destination.port,

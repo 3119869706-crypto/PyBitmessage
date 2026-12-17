@@ -1,27 +1,26 @@
 ﻿# pylint: disable=too-many-statements,too-many-branches,protected-access,no-self-use
 """
 Complete UPnP port forwarding implementation in separate thread.
-Reference: http://mattscodecave.com/posts/using-python-and-upnp-to-forward-a-port.html
+Reference: http://mattscodecave.com/posts/using-python-and-upnp-to-forward-a-port
 """
 
+import six
+from six.moves import http_client as httplib
 import re
 import socket
 import time
-from random import randint
-from xml.dom.minidom import Document  # nosec B408
-
-# pylint: disable=import-error
-from defusedxml.minidom import parseString
-from six.moves import http_client as httplib
-from six.moves.urllib.parse import urlparse
 from six.moves.urllib.request import urlopen
+from random import randint
+from six.moves.urllib.parse import urlparse
+from xml.dom.minidom import Document  # nosec B408
+from defusedxml.minidom import parseString
 
 import queues
 import state
 import tr
 from bmconfigparser import config
 from debug import logger
-from network import StoppableThread, connectionpool, knownnodes
+from network import connectionpool, knownnodes, StoppableThread
 from network.node import Peer
 
 
@@ -95,12 +94,12 @@ class Router:  # pylint: disable=old-style-class
 
         self.address = address
 
-        row = ssdpResponse.split('\r\n')
+        row = ssdpResponse.split(b'\r\n')
         header = {}
         for i in range(1, len(row)):
-            part = row[i].split(': ')
+            part = row[i].split(b': ')
             if len(part) == 2:
-                header[part[0].lower()] = part[1]
+                header[part[0].decode("utf-8", "replace").lower()] = part[1].decode("utf-8", "replace")
 
         try:
             self.routerPath = urlparse(header['location'])
@@ -110,10 +109,7 @@ class Router:  # pylint: disable=old-style-class
             logger.error("UPnP: missing location header")
 
         # get the profile xml file and read it into a variable
-        parsed_url = urlparse(header['location'])
-        if parsed_url.scheme not in ['http', 'https']:
-            raise UPnPError("Unsupported URL scheme: %s" % parsed_url.scheme)
-        directory = urlopen(header['location']).read()  # nosec B310
+        directory = urlopen(header['location']).read()
 
         # create a DOM object that represents the `directory` document
         dom = parseString(directory)
@@ -137,7 +133,7 @@ class Router:  # pylint: disable=old-style-class
             description,
             leaseDuration=0,
             enabled=1,
-    ):
+    ):  # pylint: disable=too-many-arguments
         """Add UPnP port mapping"""
 
         resp = self.soapRequest(self.upnp_schema + ':1', 'AddPortMapping', [
@@ -273,9 +269,12 @@ class uPnPThread(StoppableThread):
                             with knownnodes.knownNodesLock:
                                 knownnodes.addKnownNode(
                                     1, self_peer, is_self=True)
-                        queues.UISignalQueue.put(('updateStatusBar', tr._translate(
-                            "MainWindow", 'UPnP port mapping established on port %1'
-                        ).arg(str(self.extPort))))
+                        queues.UISignalQueue.put((
+                            'updateStatusBar', tr._translate(
+                                "MainWindow",
+                                "UPnP port mapping established on port {0}"
+                            ).format(self.extPort)
+                        ))
                         break
             except socket.timeout:
                 pass
@@ -320,7 +319,7 @@ class uPnPThread(StoppableThread):
 
         try:
             logger.debug("Sending UPnP query")
-            self.sock.sendto(ssdpRequest, (uPnPThread.SSDP_ADDR, uPnPThread.SSDP_PORT))
+            self.sock.sendto(ssdpRequest.encode("utf8", "replace"), (uPnPThread.SSDP_ADDR, uPnPThread.SSDP_PORT))
         except:  # noqa:E722
             logger.exception("UPnP send query failed")
 

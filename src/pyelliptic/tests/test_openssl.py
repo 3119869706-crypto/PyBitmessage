@@ -8,7 +8,11 @@ try:
 except ImportError:
     from pybitmessage.pyelliptic import OpenSSL
 
-have_pad = hasattr(OpenSSL, 'BN_bn2binpad')
+try:
+    OpenSSL.BN_bn2binpad
+    have_pad = True
+except AttributeError:
+    have_pad = None
 
 
 class TestOpenSSL(unittest.TestCase):

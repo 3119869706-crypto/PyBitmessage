@@ -32,7 +32,7 @@ docker:
 
 ```
 $ docker build -t bm-appimage -f .buildbot/appimage/Dockerfile .
-$ docker run -t --rm -v "$(pwd)"/dist:/out bm-appimage
+$ docker run -t --rm -v "$(pwd)"/dist:/out bm-appimage .buildbot/appimage/build.sh
 ```
 
 The appimages should be in the dist dir.

@@ -1,42 +1,9 @@
 """Test network module"""
 
-import os
-import select
-import socket
 import threading
 import time
-import unittest
 
 from .partial import TestPartialRun
-
-
-def _can_broadcast_loopback():
-    """Check whether UDP broadcast loopback works.
-
-    Some virtualised environments (e.g. Docker on colima) don't
-    deliver broadcasts back to the sender.
-    """
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    try:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-    except AttributeError:
-        pass
-    try:
-        s.bind(('0.0.0.0', 18444))
-        s.setblocking(0)
-        s.sendto(b'loopback-test', ('<broadcast>', 18444))
-        r, _, _ = select.select([s], [], [], 2.0)
-        return bool(r)
-    finally:
-        s.close()
-
-
-skip_without_broadcast_loopback = unittest.skipUnless(
-    _can_broadcast_loopback(),
-    'UDP broadcast loopback not supported (e.g. Docker on colima)'
-)
 
 
 class TestNetwork(TestPartialRun):
@@ -50,23 +17,20 @@ class TestNetwork(TestPartialRun):
 
         cls.config.set('bitmessagesettings', 'sendoutgoingconnections', 'True')
         cls.config.set('bitmessagesettings', 'udp', 'True')
-        cls.config.add_section('bootstrap')
-        cls.config.set('bootstrap', 'testnet', 'True')
 
+        # config variable is still used inside of the network ):
         import network
         from network import connectionpool, stats
-        cls.stats = stats
+        from network.stats import sentBytes, receivedBytes
 
-        # remove stale knownnodes from previous runs
-        try:
-            os.remove(os.path.join(cls.state.appdata, 'knownnodes.dat'))
-        except OSError:
-            pass
+        # beware of singleton
+        connectionpool.config = cls.config
+        cls.pool = connectionpool.pool
+        cls.stats = stats
+        cls.stats.sentBytes = sentBytes
+        cls.stats.receivedBytes = receivedBytes
 
         network.start(cls.config, cls.state)
-
-        # pool is created inside network.start(), read it after
-        cls.pool = connectionpool.pool
 
     def test_threads(self):
         """Ensure all the network threads started"""
@@ -86,43 +50,21 @@ class TestNetwork(TestPartialRun):
     def test_stats(self):
         """Check that network starts connections and updates stats"""
         pl = 0
-        for _ in range(60):
+        for _ in range(30):
             if pl == 0:
                 pl = len(self.pool)
             if (
-                    self.stats.receivedBytes() > 0
-                    and self.stats.sentBytes() > 0
-                    and pl > 0
-                    # and len(self.stats.connectedHostsList()) > 0
+                self.stats.receivedBytes() > 0 and self.stats.sentBytes() > 0
+                and pl > 0
+                # and len(self.stats.connectedHostsList()) > 0
             ):
                 break
             time.sleep(1)
         else:
-            from network import knownnodes
-            peers = [
-                '%s:%d' % (p.host, p.port)
-                for p in knownnodes.knownNodes.get(1, {})]
-            conns = [
-                '%s:%d(e=%s)' % (
-                    c.destination.host, c.destination.port,
-                    c.fullyEstablished)
-                for c in self.pool.connections()]
-            self.fail(
-                'Have not started any connection in 60 sec:'
-                ' pl=%d sent=%d recv=%d outbound=%d inbound=%d'
-                ' knownNodesActual=%s peers=%s conns=%s'
-                % (
-                    pl, self.stats.sentBytes(),
-                    self.stats.receivedBytes(),
-                    len(self.pool.outboundConnections),
-                    len(self.pool.inboundConnections),
-                    knownnodes.knownNodesActual,
-                    peers, conns))
+            self.fail('Have not started any connection in 30 sec')
 
-    @skip_without_broadcast_loopback
     def test_udp(self):
         """Invoke AnnounceThread.announceSelf() and check discovered peers"""
-
         for _ in range(20):
             if self.pool.udpSockets:
                 break

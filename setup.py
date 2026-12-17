@@ -1,16 +1,17 @@
 #!/usr/bin/env python2.7
-"""Setuptools script for building and installing PyBitmessage"""
 
 import os
 import platform
 import shutil
 import sys
-from importlib import import_module
+import six
 
-from setuptools import Extension, setup
+from importlib import import_module
+from setuptools import setup, Extension
 from setuptools.command.install import install
 
 from src.version import softwareVersion
+
 
 EXTRAS_REQUIRE = {
     'docs': ['sphinx'],
@@ -76,24 +77,23 @@ if __name__ == "__main__":
     ]
     package_data = {'': [
         'bitmessageqt/*.ui', 'bitmsghash/*.cl', 'sslkeys/*.pem',
-        'translations/*.ts', 'translations/*.qm', 'default.ini',
-        'sql/*.sql', 'images/*.png', 'images/*.ico', 'images/*.icns',
+        'translations/*.ts', 'translations/*.qm', 'default.ini', 'sql/*.sql',
+        'images/*.png', 'images/*.ico', 'images/*.icns',
         'bitmessagekivy/main.kv', 'bitmessagekivy/screens_data.json',
-        'bitmessagekivy/kv/*.kv', 'images/kivy/payment/*.png',
-        'images/kivy/*.gif', 'images/kivy/text_images*.png'
+        'bitmessagekivy/kv/*.kv', 'images/kivy/payment/*.png', 'images/kivy/*.gif',
+        'images/kivy/text_images*.png'
     ]}
 
-    if sys.version_info[0] == 3:
-        packages.extend([
-            'pybitmessage.bitmessagekivy',
-            'pybitmessage.bitmessagekivy.baseclass'
-        ])
+    if six.PY3:
+        packages.extend(
+            [
+                'pybitmessage.bitmessagekivy',
+                'pybitmessage.bitmessagekivy.baseclass'
+            ]
+        )
 
     if os.environ.get('INSTALL_TESTS', False):
-        packages.extend([
-            'pybitmessage.mockbm', 'pybitmessage.backend',
-            'pybitmessage.bitmessagekivy.tests'
-        ])
+        packages.extend(['pybitmessage.mockbm', 'pybitmessage.backend', 'pybitmessage.bitmessagekivy.tests'])
         package_data[''].extend(['bitmessagekivy/tests/sampleData/*.dat'])
 
     # this will silently accept alternative providers of msgpack
@@ -112,18 +112,18 @@ if __name__ == "__main__":
 
     data_files = [
         ('share/applications/',
-         ['desktop/pybitmessage.desktop']),
+            ['desktop/pybitmessage.desktop']),
         ('share/icons/hicolor/scalable/apps/',
-         ['desktop/icons/scalable/pybitmessage.svg']),
+            ['desktop/icons/scalable/pybitmessage.svg']),
         ('share/icons/hicolor/24x24/apps/',
-         ['desktop/icons/24x24/pybitmessage.png'])
+            ['desktop/icons/24x24/pybitmessage.png'])
     ]
 
     try:
         if platform.dist()[0] in ('Debian', 'Ubuntu'):
             data_files += [
                 ("etc/apparmor.d/",
-                 ['packages/apparmor/pybitmessage'])
+                    ['packages/apparmor/pybitmessage'])
             ]
     except AttributeError:
         pass  # FIXME: use distro for more recent python

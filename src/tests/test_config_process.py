@@ -5,11 +5,7 @@ Various tests for config
 import os
 import tempfile
 from pybitmessage.bmconfigparser import config
-from pybitmessage.helper_startup import LATEST_SETTINGS_VERSION
 from .test_process import TestProcessProto
-from .common import skip_python3
-
-skip_python3()
 
 
 class TestProcessConfig(TestProcessProto):
@@ -23,8 +19,7 @@ class TestProcessConfig(TestProcessProto):
         config.read(os.path.join(self.home, 'keys.dat'))
 
         self.assertEqual(config.safeGetInt(
-            'bitmessagesettings', 'settingsversion'),
-            LATEST_SETTINGS_VERSION)
+            'bitmessagesettings', 'settingsversion'), 10)
         self.assertEqual(config.safeGetInt(
             'bitmessagesettings', 'port'), 8444)
         # don't connect

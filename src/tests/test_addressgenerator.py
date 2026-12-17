@@ -1,8 +1,5 @@
 """Tests for AddressGenerator (with thread or not)"""
-# pylint: disable=import-error,no-member,import-outside-toplevel
-import sys
-import time
-import unittest
+
 from binascii import unhexlify
 
 import six
@@ -10,8 +7,8 @@ from six.moves import queue
 
 from .partial import TestPartialRun
 from .samples import (
-    sample_deterministic_addr3, sample_deterministic_addr4,
-    sample_deterministic_ripe, sample_subscription_addresses, sample_seed)
+    sample_seed, sample_deterministic_addr3, sample_deterministic_addr4,
+    sample_deterministic_ripe)
 
 TEST_LABEL = 'test'
 
@@ -50,22 +47,6 @@ class TestAddressGenerator(TestPartialRun):
             return self.return_queue.get(timeout=30)[0]
         except (IndexError, queue.Empty):
             self.fail('Failed to execute command %s' % command)
-        return None
-
-    @unittest.skipIf(
-        sys.hexversion < 0x3000000, 'assertLogs is new in version 3.4')
-    def test_invalid_command(self):
-        """Test handling invalid commands"""
-        with self.assertLogs('default') as cm:  # pylint: disable=no-member
-            self.command_queue.put(('wrong', 'command'))
-            self.command_queue.put((
-                'createRandomAddress', 2, 1, 'old_addr', 1, '', False, 0, 0))
-            self.command_queue.put((
-                'createRandomAddress', 8, 1, 'new_addr', 1, '', False, 0, 0))
-            time.sleep(2)
-        self.assertRegex(cm.output[0], r'Programming error:')
-        self.assertRegex(cm.output[1], r'Program error:.*version 2')
-        self.assertRegex(cm.output[2], r'Program error:.*version 8')
 
     def test_deterministic(self):
         """Test deterministic commands"""
@@ -78,7 +59,7 @@ class TestAddressGenerator(TestPartialRun):
             sample_deterministic_addr3,
             self._execute(
                 'createDeterministicAddresses', 3, 1, TEST_LABEL, 2,
-                sample_seed, False))
+                sample_seed, False, 0, 0))
 
         try:
             self.assertEqual(
@@ -89,8 +70,6 @@ class TestAddressGenerator(TestPartialRun):
             self.worker_queue.get(timeout=30)  # get the next addr's task
         except queue.Empty:
             self.fail('No commands in the worker queue')
-
-        self.config.remove_section(sample_deterministic_addr3)
 
         self.assertEqual(
             sample_deterministic_addr4,
@@ -107,16 +86,6 @@ class TestAddressGenerator(TestPartialRun):
             self.config.getboolean(sample_deterministic_addr4, 'chan'))
         self.assertTrue(
             self.config.getboolean(sample_deterministic_addr4, 'enabled'))
-
-        self.assertEqual(
-            self._execute(
-                'joinChan', sample_subscription_addresses[0], TEST_LABEL,
-                sample_seed, False),
-            'chan name does not match address')
-        self.assertEqual(
-            self._execute(
-                'joinChan', sample_deterministic_addr3, TEST_LABEL,
-                sample_seed, False), sample_deterministic_addr3)
 
     def test_random(self):
         """Test random address"""

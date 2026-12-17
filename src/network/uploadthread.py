@@ -6,6 +6,7 @@ import time
 import random
 import protocol
 import state
+from network import connectionpool
 from randomtrackingdict import RandomTrackingDict
 from network import dandelion_ins
 from .threads import StoppableThread
@@ -18,15 +19,11 @@ class UploadThread(StoppableThread):
     maxBufSize = 2097152  # 2MB
     name = "Uploader"
 
-    def __init__(self, pool):
-        super(UploadThread, self).__init__()
-        self.pool = pool
-
     def run(self):
         while not self._stopped:
             uploaded = 0
             # Choose uploading peers randomly
-            connections = self.pool.establishedConnections()
+            connections = connectionpool.pool.establishedConnections()
             random.shuffle(connections)
             for i in connections:
                 now = time.time()
@@ -53,7 +50,7 @@ class UploadThread(StoppableThread):
                         break
                     try:
                         payload.extend(protocol.CreatePacket(
-                            'object', state.Inventory[chunk].payload))
+                            b'object', state.Inventory[chunk].payload))
                         chunk_count += 1
                     except KeyError:
                         i.antiIntersectionDelay()

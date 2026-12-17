@@ -5,11 +5,12 @@ Used by :mod:`.bitmessageqt`.
 
 from helper_sql import sqlQuery
 from tr import _translate
+from dbcompat import dbstr
 
 
 def search_sql(
-        xAddress='toaddress', account=None, folder='inbox', where=None,
-        what=None, unreadOnly=False
+    xAddress='toaddress', account=None, folder='inbox', where=None,
+    what=None, unreadOnly=False
 ):
     """
     Search for messages from given account and folder having search term
@@ -28,7 +29,7 @@ def search_sql(
     :return: all messages where <where> field contains <what>
     :rtype: list[list]
     """
-    # pylint: disable=too-many-branches
+    # pylint: disable=too-many-arguments, too-many-branches
     if what:
         what = '%' + what + '%'
         if where == _translate("MainWindow", "To"):
@@ -43,8 +44,8 @@ def search_sql(
             where = 'toaddress || fromaddress || subject || message'
 
     sqlStatementBase = 'SELECT toaddress, fromaddress, subject, ' + (
-        'status, ackdata, lastactiontime FROM sent ' if folder == 'sent'
-        else 'folder, msgid, received, read FROM inbox '
+        'status, ackdata, lastactiontime, recalled FROM sent ' if folder == 'sent'
+        else 'folder, msgid, received, read, recalled FROM inbox '
     )
 
     sqlStatementParts = []
@@ -52,23 +53,23 @@ def search_sql(
     if account is not None:
         if xAddress == 'both':
             sqlStatementParts.append('(fromaddress = ? OR toaddress = ?)')
-            sqlArguments.append(account)
-            sqlArguments.append(account)
+            sqlArguments.append(dbstr(account))
+            sqlArguments.append(dbstr(account))
         else:
             sqlStatementParts.append(xAddress + ' = ? ')
-            sqlArguments.append(account)
+            sqlArguments.append(dbstr(account))
     if folder is not None:
         if folder == 'new':
             folder = 'inbox'
             unreadOnly = True
         sqlStatementParts.append('folder = ? ')
-        sqlArguments.append(folder)
+        sqlArguments.append(dbstr(folder))
     else:
         sqlStatementParts.append('folder != ?')
-        sqlArguments.append('trash')
+        sqlArguments.append(dbstr('trash'))
     if what:
         sqlStatementParts.append('%s LIKE ?' % (where))
-        sqlArguments.append(what)
+        sqlArguments.append(dbstr(what))
     if unreadOnly:
         sqlStatementParts.append('read = 0')
     if sqlStatementParts:
@@ -84,28 +85,29 @@ def check_match(
     Check if a single message matches a filter (used when new messages
     are added to messagelists)
     """
+    # pylint: disable=too-many-arguments
     if not what:
         return True
 
     if where in (
-            _translate("MainWindow", "To"), _translate("MainWindow", "All")
+        _translate("MainWindow", "To"), _translate("MainWindow", "All")
     ):
         if what.lower() not in toAddress.lower():
             return False
     elif where in (
-            _translate("MainWindow", "From"), _translate("MainWindow", "All")
+        _translate("MainWindow", "From"), _translate("MainWindow", "All")
     ):
         if what.lower() not in fromAddress.lower():
             return False
     elif where in (
-            _translate("MainWindow", "Subject"),
-            _translate("MainWindow", "All")
+        _translate("MainWindow", "Subject"),
+        _translate("MainWindow", "All")
     ):
         if what.lower() not in subject.lower():
             return False
     elif where in (
-            _translate("MainWindow", "Message"),
-            _translate("MainWindow", "All")
+        _translate("MainWindow", "Message"),
+        _translate("MainWindow", "All")
     ):
         if what.lower() not in message.lower():
             return False

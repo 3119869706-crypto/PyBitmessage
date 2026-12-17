@@ -72,6 +72,8 @@ function install_python(){
         wine python -m pip install pytools==2020.2
 	echo "Upgrading pip"
 	wine python -m pip install --upgrade pip
+	# install pypiwin32 for win32com
+	wine python -m pip install pypiwin32
 }
 
 function install_pyqt(){
@@ -82,6 +84,8 @@ function install_pyqt(){
 		echo "Installing PyQt-${PYQT_VERSION} 32b"
 		wine PyQt${PYQT_VERSION}-x32.exe /S /WX
 	fi
+	# and qtpy
+	wine python -m pip install qtpy
 }
 
 function install_openssl(){
@@ -174,9 +178,9 @@ function dryrun_exe(){
     cd "${BASE_DIR}" || exit 1
     local VERSION=$(python setup.py --version)
     if [ "${MACHINE_TYPE}" == 'x86_64' ]; then
-	EXE=Bitmessage_x64_$VERSION*.exe
+	EXE=Bitmessage_x64_$VERSION.exe
     else
-	EXE=Bitmessage_x86_$VERSION*.exe
+	EXE=Bitmessage_x86_$VERSION.exe
     fi
     wine packages/pyinstaller/dist/$EXE -t
 }

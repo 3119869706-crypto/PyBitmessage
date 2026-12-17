@@ -6,6 +6,7 @@ import os
 import socket
 import ssl
 import sys
+import six
 
 import network.asyncore_pollchoose as asyncore
 import paths
@@ -43,8 +44,8 @@ else:
 
 class TLSDispatcher(AdvancedDispatcher):
     """TLS functionality for classes derived from AdvancedDispatcher"""
-    # pylint: disable=too-many-instance-attributes,super-init-not-called
-    # pylint: disable=unused-argument
+    # pylint: disable=too-many-instance-attributes, too-many-arguments
+    # pylint: disable=super-init-not-called
     def __init__(self, _=None, sock=None, certfile=None, keyfile=None,
                  server_side=False, ciphers=sslProtocolCiphers):
         self.want_read = self.want_write = True
@@ -58,30 +59,45 @@ class TLSDispatcher(AdvancedDispatcher):
         self.tlsDone = False
         self.tlsVersion = "N/A"
         self.isSSL = False
-        self.sslSocket = None
+        if six.PY3 or ssl.OPENSSL_VERSION_NUMBER >= 0x30000000:
+            self.tlsPrepared = False
 
     def state_tls_init(self):
         """Prepare sockets for TLS handshake"""
         self.isSSL = True
         self.tlsStarted = True
+
+        if six.PY3 or ssl.OPENSSL_VERSION_NUMBER >= 0x30000000:
+            self.want_read = self.want_write = True
+            self.set_state("tls_handshake")
+            return False
+
+        return self.do_tls_init()
+
+    def do_tls_init(self):
         # Once the connection has been established,
         # it's safe to wrap the socket.
         if sys.version_info >= (2, 7, 9):
-            context = ssl.create_default_context(
-                purpose=ssl.Purpose.SERVER_AUTH
-                if self.server_side else ssl.Purpose.CLIENT_AUTH)
+            if ssl.OPENSSL_VERSION_NUMBER >= 0x30000000:
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER
+                    if self.server_side else ssl.PROTOCOL_TLS_CLIENT)
+            else:
+                context = ssl.create_default_context(
+                    purpose=ssl.Purpose.SERVER_AUTH
+                    if self.server_side else ssl.Purpose.CLIENT_AUTH)
             context.set_ciphers(self.ciphers)
             context.set_ecdh_curve("secp256k1")
             context.check_hostname = False
             context.verify_mode = ssl.CERT_NONE
-            # AECDH-AES256-SHA is TLS 1.2 only; cap at TLS 1.2 to
-            # prevent OpenSSL 3.x from attempting TLS 1.3 with
-            # incompatible groups (secp256k1 not valid for TLS 1.3)
-            context.options = ssl.OP_ALL | ssl.OP_NO_SSLv2 |\
-                ssl.OP_NO_SSLv3 | ssl.OP_SINGLE_ECDH_USE |\
-                ssl.OP_CIPHER_SERVER_PREFERENCE
-            if hasattr(ssl, 'OP_NO_TLSv1_3'):
-                context.options |= ssl.OP_NO_TLSv1_3  # pylint: disable=no-member
+            # also exclude TLSv1 and TLSv1.1 in the future
+            if ssl.OPENSSL_VERSION_NUMBER >= 0x30000000:
+                context.options = ssl.OP_ALL | ssl.OP_NO_SSLv2 |\
+                    ssl.OP_NO_SSLv3 | ssl.OP_SINGLE_ECDH_USE |\
+                    ssl.OP_CIPHER_SERVER_PREFERENCE | ssl.OP_NO_TLSv1_3
+            else:
+                context.options = ssl.OP_ALL | ssl.OP_NO_SSLv2 |\
+                    ssl.OP_NO_SSLv3 | ssl.OP_SINGLE_ECDH_USE |\
+                    ssl.OP_CIPHER_SERVER_PREFERENCE
             self.sslSocket = context.wrap_socket(
                 self.socket, server_side=self.server_side,
                 do_handshake_on_connect=False)
@@ -93,7 +109,10 @@ class TLSDispatcher(AdvancedDispatcher):
                 ciphers=self.ciphers, do_handshake_on_connect=False)
         self.sslSocket.setblocking(0)
         self.want_read = self.want_write = True
-        self.set_state("tls_handshake")
+        if six.PY3 or ssl.OPENSSL_VERSION_NUMBER >= 0x30000000:
+            self.tlsPrepared = True
+        else:
+            self.set_state("tls_handshake")
         return False
 
     @staticmethod
@@ -119,21 +138,15 @@ class TLSDispatcher(AdvancedDispatcher):
             # during TLS handshake, and after flushing write buffer,
             # return status of last handshake attempt
             if self.tlsStarted and not self.tlsDone and not self.write_buf:
-                logger.debug('tls readable, %r', self.want_read)
+                # with OpenSSL 3, excessive logs are spitted
+                if ssl.OPENSSL_VERSION_NUMBER < 0x30000000:
+                    logger.debug('tls readable, %r', self.want_read)
                 return self.want_read
             # prior to TLS handshake,
             # receiveDataThread should emulate synchronous behaviour
             if not self.fullyEstablished and (
                     self.expectBytes == 0 or not self.write_buf_empty()):
                 return False
-            # After TLS handshake, check for decrypted data sitting
-            # in the SSL internal buffer that select/poll can't see
-            if self.tlsDone:
-                try:
-                    if self.sslSocket.pending() > 0:
-                        return True
-                except (AttributeError, ssl.SSLError):
-                    pass
         except AttributeError:
             pass
         return AdvancedDispatcher.readable(self)
@@ -147,6 +160,10 @@ class TLSDispatcher(AdvancedDispatcher):
         try:
             # wait for write buffer flush
             if self.tlsStarted and not self.tlsDone and not self.write_buf:
+                if six.PY3 or ssl.OPENSSL_VERSION_NUMBER >= 0x30000000:
+                    if not self.tlsPrepared:
+                        self.do_tls_init()
+                        return
                 self.tls_handshake()
             else:
                 AdvancedDispatcher.handle_read(self)
@@ -169,6 +186,10 @@ class TLSDispatcher(AdvancedDispatcher):
         try:
             # wait for write buffer flush
             if self.tlsStarted and not self.tlsDone and not self.write_buf:
+                if six.PY3 or ssl.OPENSSL_VERSION_NUMBER >= 0x30000000:
+                    if not self.tlsPrepared:
+                        self.do_tls_init()
+                        return
                 self.tls_handshake()
             else:
                 AdvancedDispatcher.handle_write(self)
@@ -179,7 +200,7 @@ class TLSDispatcher(AdvancedDispatcher):
                 return
             if err.errno not in _DISCONNECTED_SSL:
                 logger.info("SSL Error: %s", err)
-            self.close_reason = "SSL Error " + str(err) + " in handle_write"
+            self.close_reason = "SSL Error in handle_write"
             self.handle_close()
 
     def tls_handshake(self):
@@ -222,12 +243,9 @@ class TLSDispatcher(AdvancedDispatcher):
                 logger.debug(
                     '%s:%i: TLS handshake success',
                     self.destination.host, self.destination.port)
-            # Reset stale close_reason from WANT_READ/WANT_WRITE cycles
-            self.close_reason = None
             # The handshake has completed, so remove this channel and...
             self.del_channel()
             self.set_socket(self.sslSocket)
-            self.add_channel()
             self.tlsDone = True
 
             self.bm_proto_reset()

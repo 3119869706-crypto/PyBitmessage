@@ -8,8 +8,6 @@ import sqlite3
 import sys
 import threading
 import time
-
-# pylint: disable=import-error,redefined-builtin
 from six.moves.reprlib import repr
 
 try:
@@ -22,12 +20,17 @@ try:
     from bmconfigparser import config, config_ready
     from debug import logger
     from tr import _translate
+    from storage import crypto_store
 except ImportError:
     from . import helper_sql, helper_startup, paths, queues, state
     from .addresses import encodeAddress
     from .bmconfigparser import config, config_ready
     from .debug import logger
     from .tr import _translate
+    from .storage import crypto_store
+
+#: columns whose content is encrypted at rest in messages.dat
+ENCRYPTED_COLUMNS = ('subject', 'message')
 
 
 class sqlThread(threading.Thread):
@@ -35,17 +38,13 @@ class sqlThread(threading.Thread):
 
     def __init__(self):
         threading.Thread.__init__(self, name="SQL")
-        self.conn = None
-        self.cur = None
 
-    # pylint: disable=protected-access,too-many-locals
-    # pylint: disable=too-many-branches,too-many-statements
-    def run(self):
+    def run(self):  # pylint: disable=too-many-locals, too-many-branches, too-many-statements
         """Process SQL queries from `.helper_sql.sqlSubmitQueue`"""
         helper_sql.sql_available = True
         config_ready.wait()
         self.conn = sqlite3.connect(state.appdata + 'messages.dat')
-        self.conn.text_factory = str
+        self.conn.text_factory = bytes
         self.cur = self.conn.cursor()
 
         self.cur.execute('PRAGMA secure_delete = true')
@@ -57,11 +56,13 @@ class sqlThread(threading.Thread):
             self.cur.execute(
                 '''CREATE TABLE inbox (msgid blob, toaddress text, fromaddress text, subject text,'''
                 ''' received text, message text, folder text, encodingtype int, read bool, sighash blob,'''
+                ''' recalled int DEFAULT 0, recalledtime int DEFAULT 0,'''
                 ''' UNIQUE(msgid) ON CONFLICT REPLACE)''')
             self.cur.execute(
                 '''CREATE TABLE sent (msgid blob, toaddress text, toripe blob, fromaddress text, subject text,'''
                 ''' message text, ackdata blob, senttime integer, lastactiontime integer,'''
-                ''' sleeptill integer, status text, retrynumber integer, folder text, encodingtype int, ttl int)''')
+                ''' sleeptill integer, status text, retrynumber integer, folder text, encodingtype int, ttl int,'''
+                ''' batchid text DEFAULT "", recalled int DEFAULT 0)''')
             self.cur.execute(
                 '''CREATE TABLE subscriptions (label text, address text, enabled bool)''')
             self.cur.execute(
@@ -80,8 +81,8 @@ class sqlThread(threading.Thread):
                 '''INSERT INTO subscriptions VALUES'''
                 '''('Bitmessage new releases/announcements','BM-GtovgYdgs7qXPkoYaRgrLFuFKz1SFpsw',1)''')
             self.cur.execute(
-                '''CREATE TABLE settings (key blob, value blob, UNIQUE(key) ON CONFLICT REPLACE)''')
-            self.cur.execute('''INSERT INTO settings VALUES('version','11')''')
+                '''CREATE TABLE settings (key text, value blob, UNIQUE(key) ON CONFLICT REPLACE)''')
+            self.cur.execute('''INSERT INTO settings VALUES('version','12')''')
             self.cur.execute('''INSERT INTO settings VALUES('lastvacuumtime',?)''', (
                 int(time.time()),))
             self.cur.execute(
@@ -108,7 +109,8 @@ class sqlThread(threading.Thread):
         # usedpersonally field in their pubkeys table. Let's add it.
         if settingsversion == 2:
             item = '''ALTER TABLE pubkeys ADD usedpersonally text DEFAULT 'no' '''
-            self.cur.execute(item)
+            parameters = ''
+            self.cur.execute(item, parameters)
             self.conn.commit()
 
             settingsversion = 3
@@ -118,13 +120,16 @@ class sqlThread(threading.Thread):
         # in the inbox table. Let's add them.
         if settingsversion == 3:
             item = '''ALTER TABLE inbox ADD encodingtype int DEFAULT '2' '''
-            self.cur.execute(item)
+            parameters = ''
+            self.cur.execute(item, parameters)
 
             item = '''ALTER TABLE inbox ADD read bool DEFAULT '1' '''
-            self.cur.execute(item)
+            parameters = ''
+            self.cur.execute(item, parameters)
 
             item = '''ALTER TABLE sent ADD encodingtype int DEFAULT '2' '''
-            self.cur.execute(item)
+            parameters = ''
+            self.cur.execute(item, parameters)
             self.conn.commit()
 
             settingsversion = 4
@@ -140,7 +145,8 @@ class sqlThread(threading.Thread):
         # version we are on can stay embedded in the messages.dat file. Let us
         # check to see if the settings table exists yet.
         item = '''SELECT name FROM sqlite_master WHERE type='table' AND name='settings';'''
-        self.cur.execute(item)
+        parameters = ''
+        self.cur.execute(item, parameters)
         if self.cur.fetchall() == []:
             # The settings table doesn't exist. We need to make it.
             logger.debug(
@@ -194,7 +200,8 @@ class sqlThread(threading.Thread):
         # Let's get rid of the first20bytesofencryptedmessage field in
         # the inventory table.
         item = '''SELECT value FROM settings WHERE key='version';'''
-        self.cur.execute(item)
+        parameters = ''
+        self.cur.execute(item, parameters)
         if int(self.cur.fetchall()[0][0]) == 2:
             logger.debug(
                 'In messages.dat database, removing an obsolete field from'
@@ -221,14 +228,16 @@ class sqlThread(threading.Thread):
 
         # Add a new column to the inventory table to store tags.
         item = '''SELECT value FROM settings WHERE key='version';'''
-        self.cur.execute(item)
+        parameters = ''
+        self.cur.execute(item, parameters)
         currentVersion = int(self.cur.fetchall()[0][0])
         if currentVersion == 1 or currentVersion == 3:
             logger.debug(
                 'In messages.dat database, adding tag field to'
                 ' the inventory table.')
             item = '''ALTER TABLE inventory ADD tag blob DEFAULT '' '''
-            self.cur.execute(item)
+            parameters = ''
+            self.cur.execute(item, parameters)
             item = '''update settings set value=? WHERE key='version';'''
             parameters = (4,)
             self.cur.execute(item, parameters)
@@ -236,7 +245,8 @@ class sqlThread(threading.Thread):
         # Add a new column to the pubkeys table to store the address version.
         # We're going to trash all of our pubkeys and let them be redownloaded.
         item = '''SELECT value FROM settings WHERE key='version';'''
-        self.cur.execute(item)
+        parameters = ''
+        self.cur.execute(item, parameters)
         currentVersion = int(self.cur.fetchall()[0][0])
         if currentVersion == 4:
             self.cur.execute('''DROP TABLE pubkeys''')
@@ -252,7 +262,8 @@ class sqlThread(threading.Thread):
         # Add a new table: objectprocessorqueue with which to hold objects
         # that have yet to be processed if the user shuts down Bitmessage.
         item = '''SELECT value FROM settings WHERE key='version';'''
-        self.cur.execute(item)
+        parameters = ''
+        self.cur.execute(item, parameters)
         currentVersion = int(self.cur.fetchall()[0][0])
         if currentVersion == 5:
             self.cur.execute('''DROP TABLE knownnodes''')
@@ -267,7 +278,8 @@ class sqlThread(threading.Thread):
         # In table inventory and objectprocessorqueue, objecttype is now
         # an integer (it was a human-friendly string previously)
         item = '''SELECT value FROM settings WHERE key='version';'''
-        self.cur.execute(item)
+        parameters = ''
+        self.cur.execute(item, parameters)
         currentVersion = int(self.cur.fetchall()[0][0])
         if currentVersion == 6:
             logger.debug(
@@ -292,7 +304,8 @@ class sqlThread(threading.Thread):
         # clear it, and the pubkeys from inventory, so that they'll
         # be re-downloaded.
         item = '''SELECT value FROM settings WHERE key='version';'''
-        self.cur.execute(item)
+        parameters = ''
+        self.cur.execute(item, parameters)
         currentVersion = int(self.cur.fetchall()[0][0])
         if currentVersion == 7:
             logger.debug(
@@ -315,14 +328,16 @@ class sqlThread(threading.Thread):
         # the message signature. We'll use this as temporary message UUID
         # in order to detect duplicates.
         item = '''SELECT value FROM settings WHERE key='version';'''
-        self.cur.execute(item)
+        parameters = ''
+        self.cur.execute(item, parameters)
         currentVersion = int(self.cur.fetchall()[0][0])
         if currentVersion == 8:
             logger.debug(
                 'In messages.dat database, adding sighash field to'
                 ' the inbox table.')
             item = '''ALTER TABLE inbox ADD sighash blob DEFAULT '' '''
-            self.cur.execute(item)
+            parameters = ''
+            self.cur.execute(item, parameters)
             item = '''update settings set value=? WHERE key='version';'''
             parameters = (9,)
             self.cur.execute(item, parameters)
@@ -331,7 +346,8 @@ class sqlThread(threading.Thread):
         # can combine the pubkeyretrynumber and msgretrynumber into one.
 
         item = '''SELECT value FROM settings WHERE key='version';'''
-        self.cur.execute(item)
+        parameters = ''
+        self.cur.execute(item, parameters)
         currentVersion = int(self.cur.fetchall()[0][0])
         if currentVersion == 9:
             logger.info(
@@ -391,7 +407,8 @@ class sqlThread(threading.Thread):
 
         # Update the address colunm to unique in addressbook table
         item = '''SELECT value FROM settings WHERE key='version';'''
-        self.cur.execute(item)
+        parameters = ''
+        self.cur.execute(item, parameters)
         currentVersion = int(self.cur.fetchall()[0][0])
         if currentVersion == 10:
             logger.debug(
@@ -406,6 +423,24 @@ class sqlThread(threading.Thread):
                 '''INSERT INTO addressbook SELECT label, address FROM old_addressbook;''')
             self.cur.execute('''DROP TABLE old_addressbook''')
             self.cur.execute('''update settings set value=11 WHERE key='version';''')
+            currentVersion = 11
+
+        # Recall marker (inbox) and batch id / recall marker (sent).  The batch
+        # id groups the per-recipient rows of one one-to-many send together.
+        if currentVersion == 11:
+            logger.debug(
+                'In messages.dat database, adding recall and batch columns.')
+            self.cur.execute(
+                '''ALTER TABLE inbox ADD recalled int DEFAULT 0''')
+            self.cur.execute(
+                '''ALTER TABLE inbox ADD recalledtime int DEFAULT 0''')
+            self.cur.execute(
+                '''ALTER TABLE sent ADD recalled int DEFAULT 0''')
+            self.cur.execute(
+                '''ALTER TABLE sent ADD batchid text DEFAULT ""''')
+            self.cur.execute(
+                '''update settings set value=12 WHERE key='version';''')
+            self.conn.commit()
 
         # Are you hoping to add a new option to the keys.dat file of existing
         # Bitmessage users or modify the SQLite database? Add it right
@@ -454,7 +489,8 @@ class sqlThread(threading.Thread):
         # Let us check to see the last time we vaccumed the messages.dat file.
         # If it has been more than a month let's do it now.
         item = '''SELECT value FROM settings WHERE key='lastvacuumtime';'''
-        self.cur.execute(item)
+        parameters = ''
+        self.cur.execute(item, parameters)
         queryreturn = self.cur.fetchall()
         for row in queryreturn:
             value, = row
@@ -532,7 +568,7 @@ class sqlThread(threading.Thread):
                 shutil.move(
                     paths.lookupAppdataFolder() + 'messages.dat', paths.lookupExeFolder() + 'messages.dat')
                 self.conn = sqlite3.connect(paths.lookupExeFolder() + 'messages.dat')
-                self.conn.text_factory = str
+                self.conn.text_factory = bytes
                 self.cur = self.conn.cursor()
             elif item == 'movemessagstoappdata':
                 logger.debug('the sqlThread is moving the messages.dat file to the Appdata folder.')
@@ -558,7 +594,7 @@ class sqlThread(threading.Thread):
                 shutil.move(
                     paths.lookupExeFolder() + 'messages.dat', paths.lookupAppdataFolder() + 'messages.dat')
                 self.conn = sqlite3.connect(paths.lookupAppdataFolder() + 'messages.dat')
-                self.conn.text_factory = str
+                self.conn.text_factory = bytes
                 self.cur = self.conn.cursor()
             elif item == 'deleteandvacuume':
                 self.cur.execute('''delete from inbox where folder='trash' ''')
@@ -617,8 +653,67 @@ class sqlThread(threading.Thread):
 
                     os._exit(0)
 
-                helper_sql.sqlReturnQueue.put((self.cur.fetchall(), rowcount))
+                helper_sql.sqlReturnQueue.put(
+                    (self.decrypt_rows(self.cur.fetchall()), rowcount))
                 # helper_sql.sqlSubmitQueue.task_done()
+
+    def decrypt_rows(self, rows):
+        """Decrypt every encrypted column in a query result set
+
+        All reads go through this single place, so callers keep receiving the
+        same column types as before while the file on disk holds ciphertext.
+        """
+        if not rows:
+            return rows
+        description = self.cur.description or ()
+        columns = [
+            d[0].decode("utf-8", "replace") if isinstance(d[0], bytes) else d[0]
+            for d in description]
+        indexes = [
+            i for i, name in enumerate(columns)
+            if name.lower() in ENCRYPTED_COLUMNS]
+        recalled_index = None
+        message_index = None
+        for i, name in enumerate(columns):
+            if name.lower() == 'recalled':
+                recalled_index = i
+            elif name.lower() == 'message':
+                message_index = i
+        if not indexes and recalled_index is None:
+            return rows
+
+        decrypted = []
+        for row in rows:
+            row = list(row)
+            for i in indexes:
+                if i >= len(row) or row[i] is None:
+                    continue
+                value = row[i]
+                if isinstance(value, bytes):
+                    text = value.decode("utf-8", "replace")
+                    if crypto_store.is_encrypted_text(text):
+                        try:
+                            text = crypto_store.decrypt_text(text)
+                        except crypto_store.VaultLocked:
+                            text = ""
+                    row[i] = text.encode("utf-8")
+                elif isinstance(value, str):
+                    try:
+                        row[i] = crypto_store.decrypt_text(value)
+                    except crypto_store.VaultLocked:
+                        row[i] = ""
+            # A recalled message keeps its row, but its body is replaced by a
+            # notice so no view can show withdrawn content by accident.
+            if recalled_index is not None and message_index is not None and \
+                    recalled_index < len(row) and row[recalled_index] and \
+                    message_index < len(row) and row[message_index] is not None:
+                notice = (
+                    "This message was recalled by its sender. The original"
+                    " body is no longer shown.")
+                row[message_index] = notice.encode("utf-8") \
+                    if isinstance(row[message_index], bytes) else notice
+            decrypted.append(tuple(row))
+        return decrypted
 
     def create_function(self):
         # create_function
@@ -626,5 +721,5 @@ class sqlThread(threading.Thread):
             self.conn.create_function("enaddr", 3, func=encodeAddress, deterministic=True)
         except (TypeError, sqlite3.NotSupportedError) as err:
             logger.debug(
-                "Got error while pass deterministic in sqlite create function %s, Passing 3 params", err)
+                "Got error while pass deterministic in sqlite create function {}, Passing 3 params".format(err))
             self.conn.create_function("enaddr", 3, encodeAddress)

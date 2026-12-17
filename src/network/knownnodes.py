@@ -10,10 +10,8 @@ import os
 import pickle  # nosec B403
 import threading
 import time
-try:
-    from collections.abc import Iterable
-except ImportError:
-    from collections import Iterable
+from six.moves.collections_abc import Iterable
+import six
 
 import state
 from bmconfigparser import config
@@ -34,13 +32,6 @@ knownNodesForgetRating = -0.5
 
 knownNodesActual = False
 
-# Bootstrap server address management thresholds
-BOOTSTRAP_INSERT_AGE = 21660
-"""6h + 1min: unverified addresses are inserted with this age"""
-
-BOOTSTRAP_RETRY_COOLDOWN = 3600
-"""1 hour: don't retry connecting to a peer within this window"""
-
 logger = logging.getLogger('default')
 
 DEFAULT_NODES = (
@@ -55,19 +46,14 @@ DEFAULT_NODES = (
     Peer('178.11.46.221', 8444)
 )
 
-TESTNET_NODES = (
-    Peer('46.62.252.34', 8444),
-    Peer('5.78.198.100', 8444)
-)
-
 
 def json_serialize_knownnodes(output):
     """
     Reorganize knownnodes dict and write it as JSON to output
     """
     _serialized = []
-    for stream, peers in knownNodes.items():
-        for peer, info in peers.items():
+    for stream, peers in six.iteritems(knownNodes):
+        for peer, info in six.iteritems(peers):
             info.update(rating=round(info.get('rating', 0), 2))
             _serialized.append({
                 'stream': stream, 'peer': peer._asdict(), 'info': info
@@ -85,12 +71,8 @@ def json_deserialize_knownnodes(source):
         info = node['info']
         peer = Peer(str(peer['host']), peer.get('port', 8444))
         knownNodes[node['stream']][peer] = info
-        default_nodes = (
-            TESTNET_NODES if config.safeGetBoolean('bootstrap', 'testnet')
-            else DEFAULT_NODES
-        )
         if not (knownNodesActual
-                or info.get('self')) and peer not in default_nodes:
+                or info.get('self')) and peer not in DEFAULT_NODES:
             knownNodesActual = True
 
 
@@ -101,9 +83,17 @@ def pickle_deserialize_old_knownnodes(source):
     the new format is {Peer:{"lastseen":i, "rating":f}}
     """
     global knownNodes
-    knownNodes = pickle.load(source)  # nosec B301
+
+    class _CompatUnpickler(pickle.Unpickler):
+        """Map the old 'shared.Peer' class path to network.node.Peer"""
+        def find_class(self, module, name):
+            if module == 'shared' and name == 'Peer':
+                return Peer
+            return super(_CompatUnpickler, self).find_class(module, name)
+
+    knownNodes = _CompatUnpickler(source).load()  # nosec B301
     for stream in knownNodes.keys():
-        for node, params in knownNodes[stream].items():
+        for node, params in six.iteritems(knownNodes[stream]):
             if isinstance(params, (float, int)):
                 addKnownNode(stream, node, params)
 
@@ -124,6 +114,12 @@ def addKnownNode(stream, peer, lastseen=None, is_self=False):
     Returns True if added a new node.
     """
     # pylint: disable=too-many-branches
+    if not isinstance(peer.host, str):
+        try:
+            peer = Peer(peer.host.decode("ascii"), peer.port)
+        except UnicodeDecodeError as err:
+            logger.warning("Invalid host: {}".format(peer.host.decode("ascii", "backslashreplace")))
+            return
     if isinstance(stream, Iterable):
         with knownNodesLock:
             for s in stream:
@@ -161,11 +157,7 @@ def addKnownNode(stream, peer, lastseen=None, is_self=False):
 def createDefaultKnownNodes():
     """Creating default Knownnodes"""
     past = time.time() - 2418600  # 28 days - 10 min
-    nodes = (
-        TESTNET_NODES if config.safeGetBoolean('bootstrap', 'testnet')
-        else DEFAULT_NODES
-    )
-    for peer in nodes:
+    for peer in DEFAULT_NODES:
         addKnownNode(1, peer, past)
     saveKnownNodes()
 
@@ -180,7 +172,8 @@ def readKnownNodes():
                 except ValueError:
                     source.seek(0)
                     pickle_deserialize_old_knownnodes(source)
-    except (IOError, OSError, KeyError, EOFError):
+    except (IOError, OSError, KeyError, EOFError, ValueError,
+            AttributeError, ImportError, TypeError, pickle.UnpicklingError):
         logger.debug(
             'Failed to read nodes from knownnodes.dat', exc_info=True)
         createDefaultKnownNodes()
@@ -242,12 +235,8 @@ def trimKnownNodes(recAddrStream=1):
 def dns():
     """Add DNS names to knownnodes"""
     for port in [8080, 8444]:
-        if config.safeGetBoolean('bootstrap', 'testnet'):
-            addKnownNode(
-                1, Peer('bootstrap%s.testnet.bitmessage.org' % port, port))
-        else:
-            addKnownNode(
-                1, Peer('bootstrap%s.bitmessage.org' % port, port))
+        addKnownNode(
+            1, Peer('bootstrap%s.bitmessage.org' % port, port))
 
 
 def cleanupKnownNodes(pool):

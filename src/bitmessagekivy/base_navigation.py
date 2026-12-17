@@ -1,5 +1,4 @@
-# pylint: disable=unused-argument,no-name-in-module,too-few-public-methods
-# pylint: disable=import-error
+# pylint: disable=unused-argument, no-name-in-module, too-few-public-methods
 """
     Base class for Navigation Drawer
 """

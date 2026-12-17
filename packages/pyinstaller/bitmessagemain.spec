@@ -2,6 +2,7 @@
 import ctypes
 import os
 import sys
+import time
 
 from PyInstaller.utils.hooks import copy_metadata
 
@@ -21,7 +22,7 @@ qtBase = "PyQt4"
 sys.path.insert(0, srcPath)
 os.chdir(srcPath)
 
-snapshot = os.getenv('SNAPSHOT')
+snapshot = False
 
 hookspath = os.path.join(spec_root, 'hooks')
 
@@ -42,8 +43,16 @@ a = Analysis(
         'setuptools.msvc', '_cffi_backend',
         'plugins.menu_qrcode', 'plugins.proxyconfig_stem'
     ],
-    runtime_hooks=[os.path.join(hookspath, 'pyinstaller_rthook_plugins.py')],
-    excludes=excludes
+    # https://github.com/pyinstaller/pyinstaller/wiki/Recipe-PyQt4-API-Version
+    runtime_hooks = [
+        os.path.join(hookspath, hook) for hook in (
+            'pyinstaller_rthook_pyqt4.py',
+            'pyinstaller_rthook_plugins.py'
+        )],
+    excludes += [
+        'PyQt4.QtOpenGL','PyQt4.QtSql',
+        'PyQt4.QtSvg', 'PyQt4.QtTest', 'PyQt4.QtWebKit', 'PyQt4.QtXml',
+        'win32ui']
 )
 
 
@@ -89,9 +98,8 @@ a.datas += addTranslations()
 a.datas += [('default.ini', os.path.join(srcPath, 'default.ini'), 'DATA')]
 
 excluded_binaries = [
-    'QtOpenGL4.dll',
-    'QtSvg4.dll',
-    'QtXml4.dll',
+    'QtOpenGL4.dll', 'QtSql4.dll', 'QtSvg4.dll', 'QtTest4.dll',
+    'QtWebKit4.dll', 'QtXml4.dll'
 ]
 a.binaries = TOC([x for x in a.binaries if x[0] not in excluded_binaries])
 
@@ -111,8 +119,10 @@ a.binaries += [
 
 from version import softwareVersion
 
-fname = 'Bitmessage_%%s_%s.exe' % (
-    '{}-{}'.format(softwareVersion, snapshot) if snapshot else softwareVersion
+today = time.strftime("%Y%m%d")
+
+fname = '%s_%%s_%s.exe' % (
+    ('Bitmessagedev', today) if snapshot else ('Bitmessage', softwareVersion)
 ) % ("x86" if arch == 32 else "x64")
 
 

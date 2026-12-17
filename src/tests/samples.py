@@ -59,12 +59,9 @@ sample_inbox_msg_ids = [
 # second address in sample_subscription_addresses is
 # for the announcement broadcast, but is it matter?
 sample_subscription_addresses = [
-    'BM-2cWQLCBGorT9pUGkYSuGGVr9LzE4mRnQaq',  # version 4
-    'BM-GtovgYdgs7qXPkoYaRgrLFuFKz1SFpsw'  # version 3
-]
+    'BM-2cWQLCBGorT9pUGkYSuGGVr9LzE4mRnQaq',
+    'BM-GtovgYdgs7qXPkoYaRgrLFuFKz1SFpsw']
 sample_subscription_name = 'test sub'
-sample_subscription_tag = unhexlify(
-    b'1a6db7c393f458c0e1efa791bbe354e3ab910006d6acd1da92fa3b0377f2dd67')
 
 
 sample_object_expires = 1712271487
@@ -94,12 +91,3 @@ sample_privsigningkey_wif = \
     b'5K42shDERM5g7Kbi3JT5vsAWpXMqRhWZpX835M2pdSoqQQpJMYm'
 sample_privencryptionkey_wif = \
     b'5HwugVWm31gnxtoYcvcK7oywH2ezYTh6Y4tzRxsndAeMi6NHqpA'
-
-
-# PoW
-
-sample_pow_target = 54227212183
-sample_pow_initial_hash = unhexlify(
-    '3758f55b5a8d902fd3597e4ce6a2d3f23daff735f65d9698c270987f4e67ad590'
-    'b93f3ffeba0ef2fd08a8dc2f87b68ae5a0dc819ab57f22ad2c4c9c8618a43b3'
-)

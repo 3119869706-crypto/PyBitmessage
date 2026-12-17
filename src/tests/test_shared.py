@@ -1,29 +1,18 @@
 """Test cases for shared.py"""
 
 import unittest
-from binascii import unhexlify
-
-from pybitmessage.highlevelcrypto import encodeWalletImportFormat
 from pybitmessage.shared import (
-    config,
     isAddressInMyAddressBook,
     isAddressInMySubscriptionsList,
     checkSensitiveFilePermissions,
     reloadBroadcastSendersForWhichImWatching,
-    reloadMyAddressHashes,
     fixSensitiveFilePermissions,
-    myAddressesByHash,
-    myAddressesByTag,
-    myECCryptorObjects,
     MyECSubscriptionCryptorObjects,
     stat,
     os,
 )
 
-from .samples import (
-    sample_address, sample_privencryptionkey, sample_ripe,
-    sample_subscription_addresses, sample_subscription_tag
-)
+from .samples import sample_address
 
 try:
     # Python 3
@@ -57,7 +46,8 @@ class TestShared(unittest.TestCase):
         address = sample_address
 
         # if address is in MyAddressbook
-        mock_sql_query.return_value = [address]
+        TRUE = 1
+        mock_sql_query.return_value = [TRUE]
         return_val = isAddressInMyAddressBook(address)
         mock_sql_query.assert_called_once()
         self.assertTrue(return_val)
@@ -75,7 +65,8 @@ class TestShared(unittest.TestCase):
         address = sample_address
 
         # if address is in MySubscriptionsList
-        mock_sql_query.return_value = [address]
+        TRUE = 1
+        mock_sql_query.return_value = [TRUE]
         return_val = isAddressInMySubscriptionsList(address)
         self.assertTrue(return_val)
 
@@ -89,51 +80,14 @@ class TestShared(unittest.TestCase):
     def test_reloadBroadcastSendersForWhichImWatching(self, mock_sql_query):
         """Test for reload Broadcast Senders For Which Im Watching"""
         mock_sql_query.return_value = [
-            (addr,) for addr in sample_subscription_addresses + [sample_address]
+            (bytes(sample_address.encode("utf-8", "replace")),),
         ]
         # before reload
         self.assertEqual(len(MyECSubscriptionCryptorObjects), 0)
 
+        # reloading with addressVersionNumber 1
         reloadBroadcastSendersForWhichImWatching()
         self.assertGreater(len(MyECSubscriptionCryptorObjects), 0)
-        self.assertTrue(
-            MyECSubscriptionCryptorObjects.get(unhexlify(sample_ripe))
-        )
-        self.assertTrue(
-            MyECSubscriptionCryptorObjects.get(sample_subscription_tag)
-        )
-
-    def test_reloadMyAddressHashes(self):
-        """Test for reloadMyAddressHashes"""
-        self.assertEqual(len(myAddressesByHash), 0)
-        self.assertEqual(len(myAddressesByTag), 0)
-
-        config.add_section(sample_address)
-        config.set(sample_address, 'enabled', 'false')
-        config.set(sample_address, 'privencryptionkey', 'malformed')
-        config.save()
-
-        reloadMyAddressHashes()
-        self.assertEqual(len(myAddressesByHash), 0)
-
-        config.set(sample_address, 'enabled', 'true')
-        config.save()
-
-        reloadMyAddressHashes()
-        self.assertEqual(len(myAddressesByHash), 0)
-
-        config.set(
-            sample_address, 'privencryptionkey',
-            encodeWalletImportFormat(
-                unhexlify(sample_privencryptionkey)).decode()
-        )  # the key is not for the sample_address, but it doesn't matter
-        config.save()
-
-        reloadMyAddressHashes()
-        ripe = unhexlify(sample_ripe)
-        self.assertEqual(len(myAddressesByTag), 1)
-        self.assertTrue(myECCryptorObjects.get(ripe))
-        self.assertEqual(myAddressesByHash[ripe], sample_address)
 
     @patch("pybitmessage.shared.os.stat")
     @patch(
@@ -174,7 +128,7 @@ class TestShared(unittest.TestCase):
     @patch("pybitmessage.shared.os.chmod")
     @patch("pybitmessage.shared.os.stat")
     def test_fix_sensitive_file_permissions(  # pylint: disable=no-self-use
-            self, mock_os_stat, mock_chmod
+        self, mock_os_stat, mock_chmod
     ):
         """Test to fix file permissions"""
         fake_filename = "path/to/file"

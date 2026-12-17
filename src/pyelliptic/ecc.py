@@ -7,6 +7,7 @@ Asymmetric cryptography using elliptic curves
 
 from hashlib import sha512
 from struct import pack, unpack
+from ctypes import c_char_p
 
 from .cipher import Cipher
 from .hash import equals, hmac_sha256
@@ -54,7 +55,7 @@ class ECC(object):
             pubkey_y=None,
             raw_privkey=None,
             curve='sect283r1',
-    ):
+    ):  # pylint: disable=too-many-arguments
         """
         For a normal and high level use, specifie pubkey,
         privkey (if you need) and the curve
@@ -62,7 +63,7 @@ class ECC(object):
         if isinstance(curve, str):
             self.curve = OpenSSL.get_curve(curve)
         else:
-            self.curve = curve  # pylint: disable=redefined-variable-type
+            self.curve = curve
 
         if pubkey_x is not None and pubkey_y is not None:
             self._set_keys(pubkey_x, pubkey_y, raw_privkey)
@@ -218,8 +219,8 @@ class ECC(object):
             if other_key == 0:
                 raise Exception("[OpenSSL] EC_KEY_new_by_curve_name FAIL ...")
 
-            other_pub_key_x = OpenSSL.BN_bin2bn(pubkey_x, len(pubkey_x), None)
-            other_pub_key_y = OpenSSL.BN_bin2bn(pubkey_y, len(pubkey_y), None)
+            other_pub_key_x = OpenSSL.BN_bin2bn(c_char_p(bytes(pubkey_x)), len(pubkey_x), None)
+            other_pub_key_y = OpenSSL.BN_bin2bn(c_char_p(bytes(pubkey_y)), len(pubkey_y), None)
 
             other_group = OpenSSL.EC_KEY_get0_group(other_key)
             other_pub_key = OpenSSL.EC_POINT_new(other_group)
@@ -366,9 +367,7 @@ class ECC(object):
             if OpenSSL.EC_KEY_check_key(key) == 0:
                 raise Exception("[OpenSSL] EC_KEY_check_key FAIL ...")
 
-            if OpenSSL._hexversion > 0x10100000 and not OpenSSL._libreSSL:
-                OpenSSL.EVP_MD_CTX_new(md_ctx)
-            else:
+            if not (OpenSSL._hexversion > 0x10100000 and not OpenSSL._libreSSL):
                 OpenSSL.EVP_MD_CTX_init(md_ctx)
             OpenSSL.EVP_DigestInit_ex(md_ctx, digest_alg(), None)
 
@@ -430,9 +429,7 @@ class ECC(object):
                 raise Exception("[OpenSSL] EC_KEY_set_public_key FAIL ...")
             if OpenSSL.EC_KEY_check_key(key) == 0:
                 raise Exception("[OpenSSL] EC_KEY_check_key FAIL ...")
-            if OpenSSL._hexversion > 0x10100000 and not OpenSSL._libreSSL:
-                OpenSSL.EVP_MD_CTX_new(md_ctx)
-            else:
+            if not (OpenSSL._hexversion > 0x10100000 and not OpenSSL._libreSSL):
                 OpenSSL.EVP_MD_CTX_init(md_ctx)
             OpenSSL.EVP_DigestInit_ex(md_ctx, digest_alg(), None)
             if OpenSSL.EVP_DigestUpdate(md_ctx, binputb, len(inputb)) == 0:
@@ -478,7 +475,7 @@ class ECC(object):
             curve='sect283r1',
             ephemcurve=None,
             ciphername='aes-256-cbc',
-    ):
+    ):  # pylint: disable=too-many-arguments
         """ECDH encryption, keys supplied in binary data format"""
 
         if ephemcurve is None:

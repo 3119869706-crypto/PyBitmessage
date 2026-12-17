@@ -9,9 +9,6 @@ The PyBitmessage startup script
 
 # Right now, PyBitmessage only support connecting to stream 1. It doesn't
 # yet contain logic to expand into further streams.
-
-# flake8: noqa:402
-# pylint: disable=superfluous-parens
 import os
 import sys
 
@@ -43,7 +40,8 @@ from testmode_init import populate_api_test_data
 from bmconfigparser import config
 from debug import logger  # this should go before any threads
 from helper_startup import (
-    adjustHalfOpenConnectionsLimit, fixSocket, start_proxyconfig)
+    adjustHalfOpenConnectionsLimit, fixSocket, start_proxyconfig,
+    unlock_vault)
 from inventory import Inventory
 from singleinstance import singleinstance
 # Synchronous threads
@@ -167,6 +165,10 @@ class Main(object):
             defaults.networkDefaultPayloadLengthExtraBytes = int(
                 defaults.networkDefaultPayloadLengthExtraBytes / 100)
 
+        # Unlock the local encryption vault (keys.dat / messages.dat) before
+        # the SQL thread opens the database
+        unlock_vault()
+
         # Start the SQL thread
         sqlLookup = sqlThread()
         # DON'T close the main program even if there are threads left.
@@ -212,7 +214,7 @@ class Main(object):
 
             # API is also objproc dependent
             if config.safeGetBoolean('bitmessagesettings', 'apienabled'):
-                import api
+                import api  # pylint: disable=relative-import
                 singleAPIThread = api.singleAPI()
                 # close the main program even if there are threads left
                 singleAPIThread.daemon = True
@@ -236,6 +238,13 @@ class Main(object):
         else:
             network.connectionpool.pool.connectToStream(1)
 
+        # Optional Bluetooth link for offline local delivery (function N2)
+        bluetooth_server = None
+        if state.enableObjProc:
+            from network import bt_transport
+            bluetooth_server = bt_transport.start_if_enabled()
+            state.bluetoothServer = bluetooth_server
+
         if not daemon and state.enableGUI:
             if state.curses:
                 if not depends.check_curses():
@@ -256,13 +265,14 @@ class Main(object):
             while state.shutdown == 0:
                 time.sleep(1)
                 if (
-                        state.testmode
-                        and time.time() - state.last_api_response >= 30
+                    state.testmode
+                    and time.time() - state.last_api_response >= 30
                 ):
                     self.stop()
         elif not state.enableGUI:
             state.enableGUI = True
             try:
+                # pylint: disable=relative-import
                 from tests import core as test_core
             except ImportError:
                 try:

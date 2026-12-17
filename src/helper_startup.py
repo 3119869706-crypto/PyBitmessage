@@ -10,7 +10,6 @@ import platform
 import socket
 import sys
 import time
-from distutils.version import StrictVersion
 from struct import pack
 from six.moves import configparser
 
@@ -32,14 +31,41 @@ except ImportError:
 
 logger = logging.getLogger('default')
 
-#: The latest version of the keys.dat settings schema.  Bump this
-#: when adding a new migration step in :func:`updateConfig` or
-#: :class:`class_sqlThread.sqlThread`.
-LATEST_SETTINGS_VERSION = 10
-
 # The user may de-select Portable Mode in the settings if they want
 # the config files to stay in the application data folder.
 StoreConfigFilesInSameDirectoryAsProgramByDefault = False
+
+
+def unlock_vault():
+    """Unlock the local encryption vault before the database is opened
+
+    The passphrase is taken from the ``BITMESSAGE_PASSPHRASE`` environment
+    variable, or asked for on the console when one is attached.  Without a
+    passphrase the vault stays locked: Bitmessage still starts, but encrypted
+    keys read as empty and encrypted messages read as empty strings.
+    """
+    if not (config.keys_are_encrypted() or
+            config.messages_are_encrypted()):
+        return True
+
+    passphrase = os.environ.get('BITMESSAGE_PASSPHRASE', '')
+    if not passphrase:
+        try:
+            import getpass
+            passphrase = getpass.getpass(
+                'Local encryption passphrase (keys.dat): ')
+        except Exception:  # noqa: BLE001 - no console, e.g. pythonw
+            passphrase = ''
+    if not passphrase:
+        logger.error(
+            'keys.dat/messages.dat are encrypted but no passphrase was'
+            ' supplied. Set BITMESSAGE_PASSPHRASE before starting.')
+        return False
+    if config.unlock_keys(passphrase):
+        logger.info('Local encryption vault unlocked')
+        return True
+    logger.error('Wrong passphrase, local encryption vault stays locked')
+    return False
 
 
 def loadConfig():
@@ -77,9 +103,7 @@ def loadConfig():
         # no config file (or it cannot be accessed). Create config file.
         # config.add_section('bitmessagesettings')
         config.read()
-        config.set(
-            'bitmessagesettings', 'settingsversion',
-            str(LATEST_SETTINGS_VERSION))
+        config.set('bitmessagesettings', 'settingsversion', '10')
         if 'linux' in sys.platform:
             config.set('bitmessagesettings', 'minimizetotray', 'false')
         # This isn't implimented yet and when True on
@@ -284,10 +308,10 @@ def adjustHalfOpenConnectionsLimit():
         if sys.platform[0:3] == "win":
             # Some XP and Vista systems can only have 10 outgoing
             # connections at a time.
-            VER_THIS = StrictVersion(platform.version())
+            VER_THIS = [int(x) for x in platform.version().split('.')]
             is_limited = (
-                StrictVersion("5.1.2600") <= VER_THIS
-                and StrictVersion("6.0.6000") >= VER_THIS
+                [5, 1, 2600] <= VER_THIS
+                and [6, 0, 6000] >= VER_THIS
             )
     except ValueError:
         pass

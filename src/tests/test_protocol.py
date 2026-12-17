@@ -2,8 +2,8 @@
 Tests for common protocol functions
 """
 
-import sys
 import unittest
+import six
 
 from pybitmessage import protocol, state
 from pybitmessage.helper_startup import fixSocket
@@ -81,7 +81,7 @@ class TestProtocol(TestSocketInet):
         self.assertEqual(protocol.checkIPAddress(globalhost), '8.8.8.8')
 
     @unittest.skipIf(
-        sys.hexversion >= 0x3000000, 'this is still not working with python3')
+        six.PY3, 'this is still not working with python3')
     def test_check_local_socks(self):
         """The SOCKS part of the local check"""
         self.assertTrue(
@@ -110,8 +110,6 @@ class TestProtocol(TestSocketInet):
             protocol.network_group(test_ip))
 
         for test_ip in (
-                'bootstrap8444.bitmessage.org',
-                'bootstrap8444.testnet.bitmessage.org',
-                'quzwelsuziwqgpt2.onion', None):
+                'bootstrap8444.bitmessage.org', 'quzwelsuziwqgpt2.onion', None):
             self.assertEqual(
                 test_ip, protocol.network_group(test_ip))

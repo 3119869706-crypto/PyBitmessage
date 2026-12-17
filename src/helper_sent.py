@@ -4,19 +4,28 @@ Insert values into sent table
 
 import time
 import uuid
+import sqlite3
 from addresses import decodeAddress
 from bmconfigparser import config
 from helper_ackPayload import genAckPayload
 from helper_sql import sqlExecute, sqlQuery
+from dbcompat import dbstr
+from storage import crypto_store
 
 
 # pylint: disable=too-many-arguments
 def insert(msgid=None, toAddress='[Broadcast subscribers]', fromAddress=None, subject=None,
            message=None, status='msgqueued', ripe=None, ackdata=None, sentTime=None,
-           lastActionTime=None, sleeptill=0, retryNumber=0, encoding=2, ttl=None, folder='sent'):
-    """Perform an insert into the `sent` table"""
+           lastActionTime=None, sleeptill=0, retryNumber=0, encoding=2, ttl=None, folder='sent',
+           batchId=''):
+    """Perform an insert into the `sent` table
+
+    ``batchId`` groups the independent per-recipient rows produced by one
+    one-to-many send.  Subject and message are encrypted at rest whenever the
+    local vault is unlocked.
+    """
     # pylint: disable=unused-variable
-    # pylint: disable=too-many-locals
+    # pylint: disable-msg=too-many-locals
 
     valid_addr = True
     if not ripe or not ackdata:
@@ -38,31 +47,51 @@ def insert(msgid=None, toAddress='[Broadcast subscribers]', fromAddress=None, su
 
         ttl = ttl if ttl else config.getint('bitmessagesettings', 'ttl')
 
-        t = (msgid, toAddress, ripe, fromAddress, subject, message, ackdata,
-             sentTime, lastActionTime, sleeptill, status, retryNumber, folder,
-             encoding, ttl)
+        t = (sqlite3.Binary(msgid), dbstr(toAddress), sqlite3.Binary(ripe),
+             dbstr(fromAddress),
+             crypto_store.encrypt_text(dbstr(subject)),
+             crypto_store.encrypt_text(dbstr(message)),
+             sqlite3.Binary(ackdata), sentTime, lastActionTime, sleeptill,
+             dbstr(status), retryNumber, dbstr(folder), encoding, ttl,
+             dbstr(batchId))
 
-        sqlExecute('''INSERT INTO sent VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', *t)
+        sqlExecute(
+            '''INSERT INTO sent'''
+            ''' (msgid, toaddress, toripe, fromaddress, subject, message, ackdata,'''
+            ''' senttime, lastactiontime, sleeptill, status, retrynumber, folder,'''
+            ''' encodingtype, ttl, batchid)'''
+            ''' VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', *t)
         return ackdata
-    return None
+    else:
+        return None
 
 
 def delete(ack_data):
     """Perform Delete query"""
-    sqlExecute("DELETE FROM sent WHERE ackdata = ?", ack_data)
+    rowcount = sqlExecute("DELETE FROM sent WHERE ackdata = ?", sqlite3.Binary(ack_data))
+    if rowcount < 1:
+        sqlExecute("DELETE FROM sent WHERE ackdata = CAST(? AS TEXT)", ack_data)
 
 
 def retrieve_message_details(ack_data):
     """Retrieving Message details"""
     data = sqlQuery(
-        "select toaddress, fromaddress, subject, message, received from inbox where msgid = ?", ack_data
+        "select toaddress, fromaddress, subject, message, received from inbox where msgid = ?", sqlite3.Binary(ack_data)
     )
+    if len(data) < 1:
+        data = sqlQuery(
+            "select toaddress, fromaddress, subject, message, received from inbox where msgid = CAST(? AS TEXT)", ack_data
+        )
     return data
 
 
 def trash(ackdata):
     """Mark a message in the `sent` as `trash`"""
     rowcount = sqlExecute(
-        '''UPDATE sent SET folder='trash' WHERE ackdata=?''', ackdata
+        '''UPDATE sent SET folder='trash' WHERE ackdata=?''', sqlite3.Binary(ackdata)
     )
+    if rowcount < 1:
+        rowcount = sqlExecute(
+            '''UPDATE sent SET folder='trash' WHERE ackdata=CAST(? AS TEXT)''', ackdata
+        )
     return rowcount

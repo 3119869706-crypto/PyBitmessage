@@ -59,7 +59,7 @@
     "All Mails": {
         "kv_string": "allmails",
         "name_screen": "allmails",
-        "Import": "from pybitmessage.bitmessagekivy.baseclass.allmail import AllMails"
+        "Import": "from pybitmessage.bitmessagekivy.baseclass.allmail import Allmails"
     },
     "MailDetail": {
         "kv_string": "maildetail",

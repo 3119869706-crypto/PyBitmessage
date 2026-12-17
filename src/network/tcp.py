@@ -8,20 +8,22 @@ import math
 import random
 import socket
 import time
+import six
 
 # magic imports!
 import addresses
 import l10n
 import protocol
 import state
+import network.connectionpool  # use long name to address recursive import
 from bmconfigparser import config
 from highlevelcrypto import randomBytes
 from network import dandelion_ins, invQueue, receiveDataQueue
 from queues import UISignalQueue
 from tr import _translate
 
-from . import asyncore_pollchoose as asyncore
-from . import knownnodes
+from network import asyncore_pollchoose as asyncore
+from network import knownnodes
 from network.advanceddispatcher import AdvancedDispatcher
 from network.bmproto import BMProto
 from network.objectracker import ObjectTracker
@@ -37,6 +39,12 @@ logger = logging.getLogger('default')
 maximumAgeOfNodesThatIAdvertiseToOthers = 10800  #: Equals three hours
 maximumTimeOffsetWrongCount = 3  #: Connections with wrong time offset
 
+
+def _ends_with(s, tail):
+    try:
+        return s.endswith(tail)
+    except:
+        return s.decode("utf-8", "replace").endswith(tail)
 
 class TCPConnection(BMProto, TLSDispatcher):
     # pylint: disable=too-many-instance-attributes
@@ -92,35 +100,6 @@ class TCPConnection(BMProto, TLSDispatcher):
         self.bm_proto_reset()
         self.set_state("bm_header", expectBytes=protocol.Header.size)
 
-    def _host_is_global(self):
-        """Is this connection's address useful for knownnodes?
-
-        Returns True if the peer address is a real, globally routable
-        address that is worth sharing with the network.
-        """
-        # SOCKS proxy IP: not the real peer address
-        if protocol.checkSocksIP(self.destination.host):
-            return False
-        # Local/private IP: not useful to announce to the network
-        if self.local:
-            return False
-        return True
-
-    def _getPeer(self):
-        """Return the peer address suitable for knownnodes.
-
-        For outbound connections, use destination as-is.
-        For inbound connections, use the advertised listening port
-        from the version message instead of the ephemeral source port.
-        Falls back to destination if version was not yet received.
-        """
-        if self.isOutbound:
-            return self.destination
-        try:
-            return Peer(self.destination.host, self.peerNode.port)
-        except AttributeError:
-            return self.destination
-
     def antiIntersectionDelay(self, initial=False):
         """
         This is a defense against the so called intersection attacks.
@@ -166,9 +145,9 @@ class TCPConnection(BMProto, TLSDispatcher):
                 'updateStatusBar',
                 _translate(
                     "MainWindow",
-                    "The time on your computer, %1, may be wrong. "
+                    "The time on your computer, {0}, may be wrong. "
                     "Please verify your settings."
-                ).arg(l10n.formatTimestamp())))
+                ).format(l10n.formatTimestamp())))
 
     def state_connection_fully_established(self):
         """
@@ -191,25 +170,16 @@ class TCPConnection(BMProto, TLSDispatcher):
         ))
         self.antiIntersectionDelay(True)
         self.fullyEstablished = True
-        peer = self._getPeer()
         # The connection having host suitable for knownnodes
-        if self._host_is_global():
-            if self.isOutbound:
-                knownnodes.increaseRating(peer)
-                lastseen = time.time()
-            elif config.safeGetBoolean('bootstrap', 'commands'):
-                lastseen = time.time() - knownnodes.BOOTSTRAP_INSERT_AGE
-            else:
-                lastseen = time.time()
+        if self.isOutbound or not self.local and not state.socksIP:
+            knownnodes.increaseRating(self.destination)
             knownnodes.addKnownNode(
-                self.streams, peer, lastseen)
+                self.streams, self.destination, time.time())
             dandelion_ins.maybeAddStem(self, invQueue)
-        if not config.safeGetBoolean('bootstrap', 'addr'):
-            self.sendAddr()
-        if not config.safeGetBoolean('bootstrap', 'inv'):
-            self.sendBigInv()
+        self.sendAddr()
+        self.sendBigInv()
 
-    def sendAddr(self):  # pylint: disable=too-many-locals
+    def sendAddr(self):
         """Send a partial list of known addresses to peer."""
         # We are going to share a maximum number of 1000 addrs (per overlapping
         # stream) with our peer. 500 from overlapping streams, 250 from the
@@ -227,21 +197,17 @@ class TCPConnection(BMProto, TLSDispatcher):
                         continue
                     # only if more recent than 3 hours
                     # and having positive or neutral rating
-                    is_bootstrap = config.safeGetBoolean(
-                        'bootstrap', 'commands')
                     filtered = [
-                        (k, v) for k, v in nodes.items()
+                        (k, v) for k, v in six.iteritems(nodes)
                         if v["lastseen"] > int(time.time())
                         - maximumAgeOfNodesThatIAdvertiseToOthers
-                        and (is_bootstrap or v["rating"] >= 0)
-                        and not k.host.endswith('.onion')
+                        and v["rating"] >= 0 and not _ends_with(k.host, '.onion')
                     ]
                     # sent 250 only if the remote isn't interested in it
                     elemCount = min(
                         len(filtered),
                         maxAddrCount / 2 if n else maxAddrCount)
-                    addrs[s] = random.sample(filtered,
-                                             elemCount)  # nosec B311
+                    addrs[s] = random.sample(filtered, elemCount)
         for substream in addrs:
             for peer, params in addrs[substream]:
                 templist.append((substream, peer, params["lastseen"]))
@@ -261,7 +227,7 @@ class TCPConnection(BMProto, TLSDispatcher):
                 'Sending huge inv message with %i objects to just this'
                 ' one peer', objectCount)
             self.append_write_buf(protocol.CreatePacket(
-                'inv', addresses.encodeVarint(objectCount) + payload))
+                b'inv', addresses.encodeVarint(objectCount) + payload))
 
         # Select all hashes for objects in this stream.
         bigInvList = {}
@@ -308,7 +274,7 @@ class TCPConnection(BMProto, TLSDispatcher):
         self.append_write_buf(
             protocol.assembleVersionMessage(
                 self.destination.host, self.destination.port,
-                self.pool.streams, dandelion_ins.enabled,
+                network.connectionpool.pool.streams, dandelion_ins.enabled,
                 False, nodeid=self.nodeid))
         self.connectedAt = time.time()
         receiveDataQueue.put(self.destination)
@@ -324,21 +290,20 @@ class TCPConnection(BMProto, TLSDispatcher):
 
     def handle_close(self):
         """Callback for connection being closed."""
-        host_is_global = self._host_is_global()
+        host_is_global = self.isOutbound or not self.local and not state.socksIP
         if self.fullyEstablished:
             UISignalQueue.put((
                 'updateNetworkStatusTab',
                 (self.isOutbound, False, self.destination)
             ))
             if host_is_global:
-                if self.isOutbound:
-                    knownnodes.addKnownNode(
-                        self.streams, self._getPeer(), time.time())
+                knownnodes.addKnownNode(
+                    self.streams, self.destination, time.time())
                 dandelion_ins.maybeRemoveStem(self)
         else:
             self.checkTimeOffsetNotification()
-            if host_is_global and self.isOutbound:
-                knownnodes.decreaseRating(self._getPeer())
+            if host_is_global:
+                knownnodes.decreaseRating(self.destination)
         BMProto.handle_close(self)
 
 
@@ -360,7 +325,7 @@ class Socks5BMConnection(Socks5Connection, TCPConnection):
         self.append_write_buf(
             protocol.assembleVersionMessage(
                 self.destination.host, self.destination.port,
-                self.pool.streams, dandelion_ins.enabled,
+                network.connectionpool.pool.streams, dandelion_ins.enabled,
                 False, nodeid=self.nodeid))
         self.set_state("bm_header", expectBytes=protocol.Header.size)
         return True
@@ -384,7 +349,7 @@ class Socks4aBMConnection(Socks4aConnection, TCPConnection):
         self.append_write_buf(
             protocol.assembleVersionMessage(
                 self.destination.host, self.destination.port,
-                self.pool.streams, dandelion_ins.enabled,
+                network.connectionpool.pool.streams, dandelion_ins.enabled,
                 False, nodeid=self.nodeid))
         self.set_state("bm_header", expectBytes=protocol.Header.size)
         return True
@@ -414,8 +379,7 @@ def bootstrap(connection_class):
             """Only send addr here"""
             # pylint: disable=attribute-defined-outside-init
             self.fullyEstablished = True
-            if not config.safeGetBoolean('bootstrap', 'addr'):
-                self.sendAddr()
+            self.sendAddr()
 
         def handle_close(self):
             """
@@ -433,7 +397,7 @@ class TCPServer(AdvancedDispatcher):
     """TCP connection server for Bitmessage protocol"""
 
     def __init__(self, host='127.0.0.1', port=8444):
-        if '_map' not in self.__dict__:
+        if not hasattr(self, '_map'):
             AdvancedDispatcher.__init__(self)
         self.create_socket(socket.AF_INET, socket.SOCK_STREAM)
         self.set_reuse_addr()
@@ -473,7 +437,7 @@ class TCPServer(AdvancedDispatcher):
 
         state.ownAddresses[Peer(*sock.getsockname())] = True
         if (
-            len(self.pool)
+            len(network.connectionpool.pool)
             > config.safeGetInt(
                 'bitmessagesettings', 'maxtotalconnections')
                 + config.safeGetInt(
@@ -485,7 +449,7 @@ class TCPServer(AdvancedDispatcher):
             sock.close()
             return
         try:
-            self.pool.addConnection(
+            network.connectionpool.pool.addConnection(
                 TCPConnection(sock=sock))
         except socket.error:
             pass

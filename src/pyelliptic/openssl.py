@@ -8,8 +8,9 @@ needed openssl functionality in class _OpenSSL.
 """
 import ctypes
 import sys
+import six
 
-# pylint: disable=no-member,protected-access
+# pylint: disable=protected-access
 
 OpenSSL = None
 
@@ -53,7 +54,7 @@ def get_version(library):
         library.OpenSSL_version.restype = ctypes.c_char_p
         version = library.OpenSSL_version(OPENSSL_VERSION)
         cflags = library.OpenSSL_version(OPENSSL_CFLAGS)
-        library.OpenSSL_version_num.restype = ctypes.c_long
+        library.OpenSSL_version_num.restype = ctypes.c_ulonglong
         hexversion = library.OpenSSL_version_num()
     except AttributeError:
         try:
@@ -691,7 +692,7 @@ class _OpenSSL(object):
         length = self.BN_num_bytes(x)
         data = self.malloc(0, length)
         OpenSSL.BN_bn2bin(x, data)
-        return ord(data[length - 1]) & 1
+        return six.byte2int(data[length - 1]) & 1
 
     def get_cipher(self, name):
         """
@@ -745,7 +746,7 @@ class _OpenSSL(object):
         """
         buffer_ = None
         if data != 0:
-            if sys.version_info.major == 3 and isinstance(data, type('')):
+            if six.PY3 and isinstance(data, type('')):
                 data = data.encode()
             buffer_ = self.create_string_buffer(data, size)
         else:
@@ -786,7 +787,6 @@ def loadOpenSSL():
         elif 'win32' in sys.platform or 'win64' in sys.platform:
             libdir.append(path.join(sys._MEIPASS, 'libeay32.dll'))
         else:
-            # pylint: disable=no-member
             libdir.extend([
                 path.join(sys._MEIPASS, 'libcrypto.so'),
                 path.join(sys._MEIPASS, 'libssl.so'),
@@ -805,7 +805,23 @@ def loadOpenSSL():
         libdir.extend([
             'libcrypto.dylib', '/usr/local/opt/openssl/lib/libcrypto.dylib'])
     elif 'win32' in sys.platform or 'win64' in sys.platform:
-        libdir.append('libeay32.dll')
+        libdir.extend([
+            r'C:\OpenSSL-Win64\bin\libcrypto-4-x64.dll',
+            r'C:\OpenSSL-Win64\bin\libcrypto-3-x64.dll',
+            r'C:\OpenSSL-Win64\bin\libcrypto-1_1-x64.dll',
+            r'C:\OpenSSL-Win64\bin\libcrypto.dll',
+            r'C:\OpenSSL-Win64\bin\libeay32.dll',
+            r'C:\Program Files\OpenSSL-Win64\bin\libcrypto-4-x64.dll',
+            r'C:\Program Files\OpenSSL-Win64\bin\libcrypto-3-x64.dll',
+            r'C:\Program Files\OpenSSL-Win64\bin\libcrypto-1_1-x64.dll',
+            r'C:\Program Files\OpenSSL-Win64\bin\libcrypto.dll',
+            r'C:\Program Files\OpenSSL-Win64\bin\libeay32.dll',
+            'libcrypto-4-x64.dll',
+            'libcrypto-3-x64.dll',
+            'libcrypto-1_1-x64.dll',
+            'libeay32.dll',
+            'libcrypto.dll',
+        ])
     # kivy
     elif 'ANDROID_ARGUMENT' in environ:
         libdir.append('libcrypto1.1.so')
@@ -819,7 +835,7 @@ def loadOpenSSL():
             or 'bsd' in sys.platform:
         libdir.append(find_library('ssl'))
     elif 'win32' in sys.platform or 'win64' in sys.platform:
-        libdir.append(find_library('libeay32'))
+        libdir.extend([find_library('libeay32'), find_library('libcrypto')])
     for library in libdir:
         try:
             OpenSSL = _OpenSSL(library)

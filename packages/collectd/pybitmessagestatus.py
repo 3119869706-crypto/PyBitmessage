@@ -1,33 +1,21 @@
 #!/usr/bin/env python2.7
-"""
-PyBitmessage status module for collectd
-Provides values for active connections and processed objects
-"""
 
+import collectd
 import json
-
-import collectd  # pylint: disable=import-error
 from six.moves import xmlrpc_client as xmlrpclib
 
 pybmurl = ""
-api = None
+api = ""
 
 
 def init_callback():
-    """
-    Initialise callback
-    Creates an API object
-    """
-    global api  # pylint: disable=global-statement
+    global api
     api = xmlrpclib.ServerProxy(pybmurl)
     collectd.info('pybitmessagestatus.py init done')
 
 
 def config_callback(ObjConfiguration):
-    """
-    Load module config
-    """
-    global pybmurl  # pylint: disable=global-statement
+    global pybmurl
     apiUsername = ""
     apiPassword = ""
     apiInterface = "127.0.0.1"
@@ -42,17 +30,11 @@ def config_callback(ObjConfiguration):
             apiInterface = node.values[0]
         elif key.lower() == "apiport" and node.values:
             apiPort = node.values[0]
-    pybmurl = "http://{}:{}@{}:{}/".format(apiUsername,
-                                           apiPassword,
-                                           apiInterface,
-                                           str(int(apiPort)))
+    pybmurl = "http://{}:{}@{}:{}/".format(apiUsername, apiPassword, apiInterface, str(int(apiPort)))
     collectd.info('pybitmessagestatus.py config done')
 
 
 def read_callback():
-    """
-    Read data from API
-    """
     try:
         clientStatus = json.loads(api.clientStatus())
     except (ValueError, TypeError):
@@ -76,11 +58,6 @@ def read_callback():
         except (TypeError, KeyError):
             collectd.info("Value for %s missing" % (i))
         metric.dispatch()
-
-
-def main():
-    """Dummy function"""
-    pass
 
 
 if __name__ == "__main__":

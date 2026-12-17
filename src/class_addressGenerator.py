@@ -1,12 +1,12 @@
 """
-A thread for creating addresses
+addressGenerator thread class definition
 """
 
 import time
 from binascii import hexlify
 
 from six.moves import configparser, queue
-# pylint: disable=import-error
+
 import defaults
 import highlevelcrypto
 import queues
@@ -16,6 +16,11 @@ from addresses import decodeAddress, encodeAddress, encodeVarint
 from bmconfigparser import config
 from network import StoppableThread
 from tr import _translate
+
+
+class AddressGeneratorException(Exception):
+    '''Generic AddressGenerator exception'''
+    pass
 
 
 class addressGenerator(StoppableThread):
@@ -31,59 +36,6 @@ class addressGenerator(StoppableThread):
             self.logger.error('addressGeneratorQueue is Full')
 
         super(addressGenerator, self).stopThread()
-
-    # pylint: disable=too-many-arguments,too-many-positional-arguments
-    def save_address(
-            self, version, stream, ripe, label, signing_key, encryption_key,
-            nonceTrialsPerByte, payloadLengthExtraBytes
-    ):
-        """Write essential address config values and reload cryptors"""
-        address = encodeAddress(version, stream, ripe)
-        try:
-            config.add_section(address)
-        except configparser.DuplicateSectionError:
-            self.logger.info(
-                '%s already exists. Not adding it again.', address)
-            queues.UISignalQueue.put((
-                'updateStatusBar',
-                _translate(
-                    "MainWindow", "%1 is already in 'Your Identities'."
-                    " Not adding it again.").arg(address)
-            ))
-            return False
-
-        self.logger.debug('label: %s', label)
-        signingKeyWIF = highlevelcrypto.encodeWalletImportFormat(signing_key)
-        encryptionKeyWIF = highlevelcrypto.encodeWalletImportFormat(
-            encryption_key)
-        config.set(address, 'label', label)
-        config.set(address, 'enabled', 'true')
-        config.set(address, 'decoy', 'false')
-        config.set(address, 'privsigningkey', signingKeyWIF.decode())
-        config.set(address, 'privencryptionkey', encryptionKeyWIF.decode())
-        config.set(address, 'noncetrialsperbyte', str(nonceTrialsPerByte))
-        config.set(
-            address, 'payloadlengthextrabytes', str(payloadLengthExtraBytes))
-        config.save()
-
-        queues.UISignalQueue.put((
-            'writeNewAddressToTable', (label, address, stream)))
-
-        shared.myECCryptorObjects[ripe] = highlevelcrypto.makeCryptor(
-            hexlify(encryption_key))
-        shared.myAddressesByHash[ripe] = address
-        tag = highlevelcrypto.double_sha512(
-            encodeVarint(version) + encodeVarint(stream) + ripe)[32:]
-        shared.myAddressesByTag[tag] = address
-
-        if version == 3:
-            # If this is a chan address, the worker thread won't send out
-            # the pubkey over the network.
-            queues.workerQueue.put(('sendOutOrStoreMyV3Pubkey', ripe))
-        elif version == 4:
-            queues.workerQueue.put(('sendOutOrStoreMyV4Pubkey', address))
-
-        return address
 
     def run(self):
         """
@@ -142,26 +94,26 @@ class addressGenerator(StoppableThread):
                     'Programming error: A structure with the wrong number'
                     ' of values was passed into the addressGeneratorQueue.'
                     ' Here is the queueValue: %r\n', queueValue)
-                continue
             if addressVersionNumber < 3 or addressVersionNumber > 4:
                 self.logger.error(
                     'Program error: For some reason the address generator'
                     ' queue has been given a request to create at least'
                     ' one version %s address which it cannot do.\n',
                     addressVersionNumber)
-                continue
             if nonceTrialsPerByte == 0:
                 nonceTrialsPerByte = config.getint(
                     'bitmessagesettings', 'defaultnoncetrialsperbyte')
-            nonceTrialsPerByte = max(
-                nonceTrialsPerByte,
-                defaults.networkDefaultProofOfWorkNonceTrialsPerByte)
+            if nonceTrialsPerByte < \
+                    defaults.networkDefaultProofOfWorkNonceTrialsPerByte:
+                nonceTrialsPerByte = \
+                    defaults.networkDefaultProofOfWorkNonceTrialsPerByte
             if payloadLengthExtraBytes == 0:
                 payloadLengthExtraBytes = config.getint(
                     'bitmessagesettings', 'defaultpayloadlengthextrabytes')
-            payloadLengthExtraBytes = max(
-                payloadLengthExtraBytes,
-                defaults.networkDefaultPayloadLengthExtraBytes)
+            if payloadLengthExtraBytes < \
+                    defaults.networkDefaultPayloadLengthExtraBytes:
+                payloadLengthExtraBytes = \
+                    defaults.networkDefaultPayloadLengthExtraBytes
             if command == 'createRandomAddress':
                 queues.UISignalQueue.put((
                     'updateStatusBar',
@@ -183,8 +135,8 @@ class addressGenerator(StoppableThread):
                     ripe = highlevelcrypto.to_ripe(
                         pubSigningKey, potentialPubEncryptionKey)
                     if (
-                            ripe[:numberOfNullBytesDemandedOnFrontOfRipeHash]
-                            == b'\x00' * numberOfNullBytesDemandedOnFrontOfRipeHash
+                        ripe[:numberOfNullBytesDemandedOnFrontOfRipeHash]
+                        == b'\x00' * numberOfNullBytesDemandedOnFrontOfRipeHash
                     ):
                         break
                 self.logger.info(
@@ -201,12 +153,28 @@ class addressGenerator(StoppableThread):
                     # The user must have a pretty fast computer.
                     # time.time() - startTime equaled zero.
                     pass
+                address = encodeAddress(
+                    addressVersionNumber, streamNumber, ripe)
 
-                address = self.save_address(
-                    addressVersionNumber, streamNumber, ripe, label,
-                    privSigningKey, potentialPrivEncryptionKey,
-                    nonceTrialsPerByte, payloadLengthExtraBytes
-                )
+                privSigningKeyWIF = highlevelcrypto.encodeWalletImportFormat(
+                    privSigningKey)
+                privEncryptionKeyWIF = highlevelcrypto.encodeWalletImportFormat(
+                    potentialPrivEncryptionKey)
+
+                config.add_section(address)
+                config.set(address, 'label', label)
+                config.set(address, 'enabled', 'true')
+                config.set(address, 'decoy', 'false')
+                config.set(address, 'noncetrialsperbyte', str(
+                    nonceTrialsPerByte))
+                config.set(address, 'payloadlengthextrabytes', str(
+                    payloadLengthExtraBytes))
+                config.set(
+                    address, 'privsigningkey', privSigningKeyWIF.decode())
+                config.set(
+                    address, 'privencryptionkey',
+                    privEncryptionKeyWIF.decode())
+                config.save()
 
                 # The API and the join and create Chan functionality
                 # both need information back from the address generator.
@@ -219,10 +187,19 @@ class addressGenerator(StoppableThread):
                         "Done generating address. Doing work necessary"
                         " to broadcast it...")
                 ))
+                queues.UISignalQueue.put(('writeNewAddressToTable', (
+                    label, address, streamNumber)))
+                shared.reloadMyAddressHashes()
+                if addressVersionNumber == 3:
+                    queues.workerQueue.put((
+                        'sendOutOrStoreMyV3Pubkey', ripe))
+                elif addressVersionNumber == 4:
+                    queues.workerQueue.put((
+                        'sendOutOrStoreMyV4Pubkey', address))
 
             elif command in (
-                    'createDeterministicAddresses', 'createChan',
-                    'getDeterministicAddress', 'joinChan'
+                'createDeterministicAddresses', 'createChan',
+                'getDeterministicAddress', 'joinChan'
             ):
                 if not deterministicPassphrase:
                     self.logger.warning(
@@ -234,8 +211,8 @@ class addressGenerator(StoppableThread):
                         'updateStatusBar',
                         _translate(
                             "MainWindow",
-                            "Generating %1 new addresses."
-                        ).arg(str(numberOfAddressesToMake))
+                            "Generating {0} new addresses."
+                        ).format(str(numberOfAddressesToMake))
                     ))
                 signingKeyNonce = 0
                 encryptionKeyNonce = 1
@@ -268,8 +245,8 @@ class addressGenerator(StoppableThread):
                         ripe = highlevelcrypto.to_ripe(
                             potentialPubSigningKey, potentialPubEncryptionKey)
                         if (
-                                ripe[:numberOfNullBytesDemandedOnFrontOfRipeHash]
-                                == b'\x00' * numberOfNullBytesDemandedOnFrontOfRipeHash
+                            ripe[:numberOfNullBytesDemandedOnFrontOfRipeHash]
+                            == b'\x00' * numberOfNullBytesDemandedOnFrontOfRipeHash
                         ):
                             break
 
@@ -302,23 +279,83 @@ class addressGenerator(StoppableThread):
                     if command == 'getDeterministicAddress':
                         saveAddressToDisk = False
 
-                    if saveAddressToDisk and live and self.save_address(
-                            addressVersionNumber, streamNumber, ripe, label,
-                            potentialPrivSigningKey, potentialPrivEncryptionKey,
-                            nonceTrialsPerByte, payloadLengthExtraBytes
-                    ):
-                        if command in ('createChan', 'joinChan'):
-                            config.set(address, 'chan', 'true')
-                        config.save()
+                    if saveAddressToDisk and live:
+                        privSigningKeyWIF = \
+                            highlevelcrypto.encodeWalletImportFormat(
+                                potentialPrivSigningKey)
+                        privEncryptionKeyWIF = \
+                            highlevelcrypto.encodeWalletImportFormat(
+                                potentialPrivEncryptionKey)
 
-                        listOfNewAddressesToSendOutThroughTheAPI.append(
-                            address)
+                        try:
+                            config.add_section(address)
+                            addressAlreadyExists = False
+                        except configparser.DuplicateSectionError:
+                            addressAlreadyExists = True
 
-                        queues.UISignalQueue.put((
-                            'updateStatusBar',
-                            _translate(
-                                "MainWindow", "Done generating address")
-                        ))
+                        if addressAlreadyExists:
+                            self.logger.info(
+                                '%s already exists. Not adding it again.',
+                                address
+                            )
+                            queues.UISignalQueue.put((
+                                'updateStatusBar',
+                                _translate(
+                                    "MainWindow",
+                                    "{0} is already in 'Your Identities'."
+                                    " Not adding it again."
+                                ).format(address)
+                            ))
+                        else:
+                            self.logger.debug('label: %s', label)
+                            config.set(address, 'label', label)
+                            config.set(address, 'enabled', 'true')
+                            config.set(address, 'decoy', 'false')
+                            if command in ('createChan', 'joinChan'):
+                                config.set(address, 'chan', 'true')
+                            config.set(
+                                address, 'noncetrialsperbyte',
+                                str(nonceTrialsPerByte))
+                            config.set(
+                                address, 'payloadlengthextrabytes',
+                                str(payloadLengthExtraBytes))
+                            config.set(
+                                address, 'privsigningkey',
+                                privSigningKeyWIF.decode())
+                            config.set(
+                                address, 'privencryptionkey',
+                                privEncryptionKeyWIF.decode())
+                            config.save()
+
+                            queues.UISignalQueue.put((
+                                'writeNewAddressToTable',
+                                (label, address, str(streamNumber))
+                            ))
+                            listOfNewAddressesToSendOutThroughTheAPI.append(
+                                address)
+                            shared.myECCryptorObjects[ripe] = \
+                                highlevelcrypto.makeCryptor(
+                                    hexlify(potentialPrivEncryptionKey))
+                            shared.myAddressesByHash[ripe] = address
+                            tag = highlevelcrypto.double_sha512(
+                                encodeVarint(addressVersionNumber)
+                                + encodeVarint(streamNumber) + ripe
+                            )[32:]
+                            shared.myAddressesByTag[tag] = address
+                            if addressVersionNumber == 3:
+                                # If this is a chan address,
+                                # the worker thread won't send out
+                                # the pubkey over the network.
+                                queues.workerQueue.put((
+                                    'sendOutOrStoreMyV3Pubkey', ripe))
+                            elif addressVersionNumber == 4:
+                                queues.workerQueue.put((
+                                    'sendOutOrStoreMyV4Pubkey', address))
+                            queues.UISignalQueue.put((
+                                'updateStatusBar',
+                                _translate(
+                                    "MainWindow", "Done generating address")
+                            ))
                     elif saveAddressToDisk and not live \
                             and not config.has_section(address):
                         listOfNewAddressesToSendOutThroughTheAPI.append(
@@ -326,14 +363,14 @@ class addressGenerator(StoppableThread):
 
                 # Done generating addresses.
                 if command in (
-                        'createDeterministicAddresses', 'createChan', 'joinChan'
+                    'createDeterministicAddresses', 'createChan', 'joinChan'
                 ):
                     queues.apiAddressGeneratorReturnQueue.put(
                         listOfNewAddressesToSendOutThroughTheAPI)
                 elif command == 'getDeterministicAddress':
                     queues.apiAddressGeneratorReturnQueue.put(address)
             else:
-                raise RuntimeError(
+                raise AddressGeneratorException(
                     "Error in the addressGenerator thread. Thread was"
                     + " given a command it could not understand: " + command)
             queues.addressGeneratorQueue.task_done()

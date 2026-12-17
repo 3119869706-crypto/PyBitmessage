@@ -4,11 +4,10 @@ Select which node to connect to
 # pylint: disable=too-many-branches
 import logging
 import random
-import time
 
 from six.moves import queue
 
-from . import knownnodes
+from network import knownnodes
 import protocol
 import state
 
@@ -17,6 +16,12 @@ from network import portCheckerQueue
 
 logger = logging.getLogger('default')
 
+
+def _ends_with(s, tail):
+    try:
+        return s.endswith(tail)
+    except:
+        return s.decode("utf-8", "replace").endswith(tail)
 
 def getDiscoveredPeer():
     """Get a peer from the local peer discovery list"""
@@ -61,10 +66,10 @@ def chooseConnection(stream):
         if haveOnion:
             # do not connect to raw IP addresses
             # --keep all traffic within Tor overlay
-            if onionOnly and not peer.host.endswith('.onion'):
+            if onionOnly and not _ends_with(peer.host, '.onion'):
                 continue
             # onion addresses have a higher priority when SOCKS
-            if peer.host.endswith('.onion') and rating > 0:
+            if _ends_with(peer.host, '.onion') and rating > 0:
                 rating = 1
             # TODO: need better check
             elif not peer.host.startswith('bootstrap'):
@@ -72,20 +77,11 @@ def chooseConnection(stream):
                 # don't connect to local IPs when using SOCKS
                 if not protocol.checkIPAddress(encodedAddr, False):
                     continue
-        roll = random.random()  # nosec B311
         if rating > 1:
             rating = 1
-        if config.safeGetBoolean('bootstrap', 'commands'):
-            # Bootstrap server: age-based selection with cooldown
-            age = time.time() - peer_info.get('lastseen', 0)
-            if age < knownnodes.BOOTSTRAP_RETRY_COOLDOWN:
-                continue  # 1h cooldown
-            prob = float(knownnodes.BOOTSTRAP_RETRY_COOLDOWN) / age
-        else:
-            try:
-                prob = 0.05 / (1.0 - rating)
-            except ZeroDivisionError:
+        try:
+            if 0.05 / (1.0 - rating) > random.random():  # nosec B311
                 return peer
-        if prob > roll:
+        except ZeroDivisionError:
             return peer
     raise ValueError

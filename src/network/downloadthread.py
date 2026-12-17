@@ -4,8 +4,10 @@
 import time
 import random
 import state
+import six
 import addresses
 import protocol
+from network import connectionpool
 from network import dandelion_ins
 from .objectracker import missingObjects
 from .threads import StoppableThread
@@ -19,9 +21,8 @@ class DownloadThread(StoppableThread):
     cleanInterval = 60
     requestExpires = 3600
 
-    def __init__(self, pool):
+    def __init__(self):
         super(DownloadThread, self).__init__(name="Downloader")
-        self.pool = pool
         self.lastCleaned = time.time()
 
     def cleanPending(self):
@@ -29,7 +30,7 @@ class DownloadThread(StoppableThread):
         deadline = time.time() - self.requestExpires
         try:
             toDelete = [
-                k for k, v in missingObjects.items()
+                k for k, v in six.iteritems(missingObjects)
                 if v < deadline]
         except RuntimeError:
             pass
@@ -42,7 +43,7 @@ class DownloadThread(StoppableThread):
         while not self._stopped:
             requested = 0
             # Choose downloading peers randomly
-            connections = self.pool.establishedConnections()
+            connections = connectionpool.pool.establishedConnections()
             random.shuffle(connections)
             requestChunk = max(int(
                 min(self.maxRequestChunk, len(missingObjects))
@@ -68,11 +69,11 @@ class DownloadThread(StoppableThread):
                         continue
                     payload.extend(chunk)
                     chunkCount += 1
-                    missingObjects[chunk] = now
+                    missingObjects[bytes(chunk)] = now
                 if not chunkCount:
                     continue
                 payload[0:0] = addresses.encodeVarint(chunkCount)
-                i.append_write_buf(protocol.CreatePacket('getdata', payload))
+                i.append_write_buf(protocol.CreatePacket(b'getdata', payload))
                 self.logger.debug(
                     '%s:%i Requesting %i objects',
                     i.destination.host, i.destination.port, chunkCount)

@@ -3,7 +3,8 @@ Network statistics
 """
 import time
 
-from . import asyncore_pollchoose as asyncore
+from network import asyncore_pollchoose as asyncore
+from network import connectionpool
 from .objectracker import missingObjects
 
 
@@ -14,20 +15,10 @@ lastSentTimestamp = time.time()
 lastSentBytes = 0
 currentSentSpeed = 0
 
-pool = None
-
-
-def init(pool_instance):
-    """Set the pool reference for stats functions"""
-    global pool  # pylint: disable=global-statement
-    pool = pool_instance
-
 
 def connectedHostsList():
     """List of all the connected hosts"""
-    if pool is None:
-        return []
-    return pool.establishedConnections()
+    return connectionpool.pool.establishedConnections()
 
 
 def sentBytes():

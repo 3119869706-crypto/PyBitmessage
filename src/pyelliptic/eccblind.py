@@ -26,53 +26,32 @@ PUBKEY = '!BB33s'
 
 
 class Expiration(object):
-    """Expiration of pubkey, encoded as months since epoch (Jan 2026).
-
-    Single byte encoding: 0 = Jan 2026, 255 = Apr 2047.
-    Granularity of one month balances anonymity pool size
-    against storage requirements for blind signature certificates.
-    """
-    EPOCH_YEAR = 2026
-
+    """Expiration of pubkey"""
     @staticmethod
     def deserialize(val):
-        """Create an object out of a serialized byte value"""
-        return Expiration(val)
+        """Create an object out of int"""
+        year = ((val & 0xF0) >> 4) + 2020
+        month = val & 0x0F
+        assert month < 12
+        return Expiration(year, month)
 
-    @staticmethod
-    def from_date(year, month_0indexed):
-        """Create from a year and 0-indexed month (0=Jan, 11=Dec)"""
+    def __init__(self, year, month):
         assert isinstance(year, int)
-        assert isinstance(month_0indexed, int)
-        assert 0 <= month_0indexed < 12
-        raw = (year - Expiration.EPOCH_YEAR) * 12 + month_0indexed
-        assert 0 <= raw <= 255
-        return Expiration(raw)
-
-    def __init__(self, months_since_epoch):
-        assert isinstance(months_since_epoch, int)
-        assert 0 <= months_since_epoch <= 255
-        self.raw = months_since_epoch
-
-    @property
-    def year(self):
-        """Calendar year"""
-        return self.EPOCH_YEAR + self.raw // 12
-
-    @property
-    def month(self):
-        """0-indexed month (0=Jan, 11=Dec)"""
-        return self.raw % 12
+        assert year > 2019 and year < 2036
+        assert isinstance(month, int)
+        assert month < 12
+        self.year = year
+        self.month = month
+        self.exp = year + month / 12.0
 
     def serialize(self):
         """Make int out of object"""
-        return self.raw
+        return ((self.year - 2020) << 4) + self.month
 
     def verify(self):
         """Check if the pubkey has expired"""
         now = time.gmtime()
-        current = (now.tm_year - self.EPOCH_YEAR) * 12 + (now.tm_mon - 1)
-        return self.raw >= current
+        return self.exp >= now.tm_year + (now.tm_mon - 1) / 12.0
 
 
 class Value(object):
@@ -229,8 +208,8 @@ class ECCBlind(object):  # pylint: disable=too-many-instance-attributes
                     self.value.serialize(),
                     self._ec_point_serialize(self.Q))
 
-    def __init__(self, curve="secp256k1", pubkey=None, privkey=None,
-                 months_since_epoch=None, value=0xFF):
+    def __init__(self, curve="secp256k1", pubkey=None, privkey=None,  # pylint: disable=too-many-arguments
+                 year=2025, month=11, value=0xFF):
         self.ctx = OpenSSL.BN_CTX_new()
 
         # ECC group
@@ -259,12 +238,14 @@ class ECCBlind(object):  # pylint: disable=too-many-instance-attributes
         else:
             # new keypair
             self.d, self.Q = self.ec_gen_keypair()
-            if months_since_epoch is None:
+            if not year or not month:
                 now = time.gmtime()
-                # one month from now
-                months_since_epoch = \
-                    (now.tm_year - Expiration.EPOCH_YEAR) * 12 + now.tm_mon
-            self.expiration = Expiration(months_since_epoch)
+                if now.tm_mon == 12:
+                    self.expiration = Expiration(now.tm_year + 1, 1)
+                else:
+                    self.expiration = Expiration(now.tm_year, now.tm_mon + 1)
+            else:
+                self.expiration = Expiration(year, month)
             self.value = Value(value)
 
     def __del__(self):
