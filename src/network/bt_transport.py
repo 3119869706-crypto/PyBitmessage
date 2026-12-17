@@ -151,16 +151,15 @@ def deliver(payload):
 
     import queues
     import helper_inbox
-    import helper_random
 
-    msgid = helper_random.randombytes(32)
+    msgid = os.urandom(32)
     received = int(time.time())
     helper_inbox.insert([
         msgid, toaddress, payload.get('fromaddress') or 'BM-?',
         payload.get('subject') or '', received,
         payload.get('message') or '', 'inbox',
         int(payload.get('encoding') or 2), 0,
-        helper_random.randombytes(32)])
+        os.urandom(32)])
     queues.UISignalQueue.put((
         'displayNewInboxMessage',
         (msgid, toaddress, payload.get('fromaddress') or 'BM-?',
